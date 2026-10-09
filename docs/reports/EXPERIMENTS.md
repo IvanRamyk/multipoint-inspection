@@ -19,6 +19,7 @@ pursuit law is hand-coded. A scripted lead-pursuit controller is the reference b
 | E3 | chase_open (pursuit-forcing) | Aug 31 | cf2x | state+depth | 0.75 m | 1.5 m/s | — | *no learned eval* | design flaw: bounded spawn still gives cheap catches — superseded |
 | E4 | chase-pursuit (65 m far-spawn) | Aug 31–Sep 1 | cf2x | state+depth | ~1 m | ~2 m/s | S | 2.2% (3 seeds) | genuine **active pursuit** but undertrained (align 0.13 < 0.48) — clean negative |
 | E5 | **chase-big (redesign)** | Sep 2026 | primitive_drone ~45 cm | **state-only** | 1.2 m | ~2 m/s | S | **99.3%** (500 ep, 0 crashes) | **SOLVED** — matches tuned scripted on success, faster + safer |
+| E6 | **PPO vs DreamerV3** | Oct 2026 | primitive_drone ~45 cm | state-only | 1.2 m | ~2 m/s | S vs PPO-MLP | Dreamer 99% / PPO 3–10% (3 seeds, 2M steps) | PPO far less sample-efficient on this task; Dreamer wins decisively |
 
 **Arc of best success:** 2% (original cf2x vision task) → 70% (curriculum) → *(reframe: loiter vs
 pursuit)* → 77% → 94% → 97% → **99.3%** (realistic redesign).
@@ -213,6 +214,112 @@ Analysis tooling in `scripts/analysis/`. *(Videos/checkpoints/trajectories are g
 
 ---
 
+## E6 — PPO vs DreamerV3 (same task, same reward, shared artifact format)
+
+**Question.** DreamerV3 solves `chase_pursuit_big_v3.yaml` at 99.3% (E5). Does a standard
+model-free baseline (PPO) solve the SAME task — same env, same reward, same observation/action
+spaces, no simplifications — and if not, how large is the sample-efficiency gap?
+
+**Setup.**
+- Both algorithms trained/evaluated on the literal `DroneChaseEnv` +
+  `configs/target/chase_pursuit_big_v3.yaml` — untouched. `env_steps` is counted identically for
+  both: cumulative `env.step()` calls summed across all parallel envs × action_repeat (=1 on both
+  sides). This matches sheeprl's own `policy_step` exactly (verified by reading
+  `sheeprl/algos/dreamer_v3/dreamer_v3.py`), so checkpoint filenames and x-axes are directly
+  comparable without unit conversion.
+- **PPO**: `stable-baselines3` 2.9.0, `MultiInputPolicy` (CombinedExtractor over the Dict obs,
+  `{pi:[256,256], vf:[256,256]}`, **140,807 params**), `SubprocVecEnv` with **8 parallel envs**
+  (matching the S/fast DreamerV3 recipe's `env.num_envs=8`), `n_steps=2048`, `batch_size=64`,
+  `n_epochs=10`, `gamma=0.99`, `gae_lambda=0.95`, `clip_range=0.2`, default `lr=3e-4`. **3 seeds**
+  (1, 2, 3), **2,000,000 env_steps each** (same ceiling as the solved-chase repro command),
+  deterministic 100-episode held-out eval every 5% of budget (fixed seeds 100000–100099, disjoint
+  from training). CPU only (Apple M3 Max) — PyFlyt sim throughput, not the tiny MLP, is the
+  bottleneck, so a GPU was unnecessary (confirmed ~5,600 env-steps/s aggregate with 8 procs
+  uncontended). Library choice: `stable-baselines3` over `cleanrl` for its mature Dict-obs
+  `MultiInputPolicy`, built-in `SubprocVecEnv` (true parallel env_steps), and a logger hookable
+  into the shared CSV schema without forking a training loop.
+- **DreamerV3**: *backfilled*, not freshly trained — see Discrepancies below. The same shared
+  harness (`scripts/ppo_vs_dreamer/eval_common.py`) re-evaluated every checkpoint of the historical
+  winning run (`resume_ckpts/best_332k_994pct.ckpt`'s lineage) on the identical fixed 100-episode
+  set, producing a real `eval.csv`/`eval_episodes/*.jsonl` instead of trusting the original prose.
+- **Shared artifact layout** (`results/ppo_vs_dreamer/runs/{algo}/{seed}/{config.yaml,
+  run_info.json, metrics/{train,eval}.csv, eval_episodes/*.jsonl, checkpoints/, trajectories/,
+  logs/}`) is identical for both algorithms — one analysis script
+  (`scripts/analysis/ppo_vs_dreamer_analysis.py`) reads both without branching. Outcome taxonomy
+  (capture / crash / target_problem / timeout / out_of_bounds) and `capture_rate`'s denominator
+  (excludes target_problem episodes) are defined ONCE in `eval_common.py` and used by training-time
+  eval, the backfill, and `scripts/eval.py` alike.
+- Sanity gate passed first: scripted lead-pursuit still catches on `chase_pursuit_big_v3.yaml`
+  (100%, 1441 steps) before any training was launched.
+
+**Result.**
+
+| | DreamerV3 (backfilled lineage, seed 1) | PPO (3 fresh seeds) |
+|---|---|---|
+| final capture_rate | **99%** (334,000 cumulative env_steps) | 6% / 3% / 5% (seeds 1/2/3 @ 2,000,000 steps) — mean **4.7%** |
+| best capture_rate (any eval point) | **100%** (ckpt @ 318,000) | 6% / 8% / 10% — mean **8.0%** |
+| final crash_rate | 0% | 13% / 3% / 1% |
+| env_steps to reach ≥90% capture | **64,000** (cumulative; falls inside the PRE-v3 curriculum — see below) | never reached (all 3 seeds, all 2,000,000 steps) |
+| mean time-to-capture (successful eps only) | 17.5 s | 6.5–12.0 s (few, mostly "easy" near-spawn catches) |
+
+Head-to-head on the IDENTICAL 100 fixed start seeds (both algos' eval harness uses the same
+`EVAL_SEED_BASE=100000`, so this is a join of each algo's own `eval_episodes/step_*.jsonl`, not a
+re-run): DreamerV3 (ckpt @ 318,000) caught **100/100**; PPO (seed 1 final) caught **6/100** — all 6
+of PPO's catches were a strict subset of DreamerV3's catches (0 episodes PPO solved that Dreamer
+missed). PPO's crash_rate fell from ~50% → ~5–10% over training (it learned to *survive*, i.e. not
+dive into the ground) but never learned to reliably *intercept* — the harder, longer-horizon
+behavior — within the 2M-step budget. See `results/ppo_vs_dreamer/analysis/` for the plots backing
+this table (`capture_rate_vs_env_steps.png`, `crash_rate_vs_env_steps.png`, etc.).
+
+**Discrepancies (disclosed, not hidden).**
+1. **DreamerV3's number is backfilled from history, not a fresh matched run.** The original 99.3%
+   result (E5) was never a single from-scratch run on `chase_pursuit_big_v3.yaml` — it's the
+   endpoint of a real curriculum-warm-start lineage across 4 sheeprl runs and 3 progressively
+   redesigned configs (`chase_pursuit_big.yaml` → `_v2.yaml` → `_v3.yaml`; see
+   `scripts/backfill_dreamer_artifacts.py` docstring for the exact run-id chain, reconstructed from
+   `experiments/campaigns/2026-09-chase-big/{runs.jsonl,journal.md}`). Only the last 42,000 of the
+   334,000 cumulative steps were trained on the literal v3 config PPO trains on. We evaluated EVERY
+   available checkpoint across the whole lineage **on the v3 task** (the fair, literal x-axis match
+   to PPO's curve) regardless of which config it was trained under — which is how a pre-v3
+   checkpoint shows up crossing 90% at step 64,000: the v1/v2-trained policy already generalized
+   strongly to v3 before any v3-specific fine-tuning, and the last 42k steps polished it to 99–100%.
+2. **Single Dreamer seed vs PPO's three.** There was no budget in this backfill to launch fresh
+   multi-seed DreamerV3 GPU training; E5/E2's own earlier multi-seed studies (75.6% ±11.3% on an
+   easier config) are the best evidence of DreamerV3's seed variance on this task family.
+3. **Wall-clock is not apples-to-apples.** DreamerV3's 98,754.9 s (≈27.4 h, sum of each lineage
+   segment's own training time, idle gaps between launches excluded) ran on a vast.ai remote GPU
+   (exact model not captured historically). PPO ran on a local Apple M3 Max, CPU only. Seed 2's
+   recorded wall time (33,182 s) is inflated — it happened to run concurrently with the Dreamer
+   backfill job on the same machine; seeds 1 and 3 (6,989 s and 6,497 s, uncontended, ≈1.8–1.9 h for
+   2,000,000 steps) are the representative PPO wall-clock figures. **`env_steps` is the only fair
+   axis in this comparison; wall-clock numbers are reported for completeness, not as the headline.**
+4. **DreamerV3's train.csv has no `episodes`/`train_capture_rate`.** sheeprl does not log a
+   cumulative episode counter or `is_success` to TensorBoard (AGENTS.md: "success rate is NOT in
+   TensorBoard") — those columns are blank for the backfilled rows. `eval.csv` (built fresh by our
+   shared harness, not scraped from history) is the authoritative capture-rate source for both
+   algorithms, used throughout the table above.
+
+**Verdict.** On this specific, hard interception task, DreamerV3's model-based approach is not just
+better but **categorically** better within a realistic budget: 99% vs single-digit-percent after an
+identical 2,000,000-step budget, a gap PPO showed no sign of closing (its capture-rate curve is
+still flat at the end of training, not plateauing-but-rising). The most informative observation is
+*what* PPO learned instead: it suppressed crashes but never learned sustained pursuit — consistent
+with E5's own history, where the task only became learnable (for either algorithm, scripted or
+learned) once dense shaping, a time-decaying catch bonus, and a dense ground-avoidance penalty were
+added; PPO under the same reward apparently still can't propagate a sparse, 300-step-away catch
+signal back through 2M steps of model-free credit assignment as effectively as Dreamer's learned
+world model does through imagined rollouts. PPO is model-free sample-efficiency ceiling meeting a
+task that needs long-horizon planning — the textbook case for a model-based advantage.
+
+**Artifacts.** `results/ppo_vs_dreamer/runs/{ppo,dreamer_v3}/` (configs, run_info, train/eval CSVs,
+eval_episodes JSONL, checkpoints, trajectories — all gitignored); analysis outputs
+`results/ppo_vs_dreamer/analysis/` (plots, `final_best_comparison.csv`, `head_to_head.json`,
+`steps_to_reach_90pct.csv`). Code (tracked): `scripts/train_ppo.py`,
+`scripts/backfill_dreamer_artifacts.py`, `scripts/eval.py`, `scripts/ppo_vs_dreamer/{artifact_io,
+eval_common}.py`, `scripts/analysis/ppo_vs_dreamer_analysis.py`.
+
+---
+
 ## Cross-cutting lessons
 
 1. **Categorize the failure MODE, don't chase the success number.** The "97% precision ceiling"
@@ -229,6 +336,17 @@ Analysis tooling in `scripts/analysis/`. *(Videos/checkpoints/trajectories are g
 5. **Throughput is a first-class constraint.** E4 was undertrained (~1.5 sps → 25–72 k steps) —
    a negative result driven by compute budget, not method. The state-only model in E5 is tiny, so
    cheap GPUs are correct (powerful cards ran at ~15–19% utilisation).
+6. **A clean baseline comparison needs a step-counting contract BEFORE either side trains.** E6's
+   PPO and DreamerV3 numbers are only comparable because `env_steps` was defined once
+   (`scripts/ppo_vs_dreamer/eval_common.py`) and both training scripts were built against it from
+   the start — checked by reading sheeprl's own `policy_step` arithmetic first, not assumed.
+   Retrofitting a shared x-axis after the fact is how two training curves quietly stop meaning the
+   same thing.
+7. **A historical "solved" result is rarely one clean run.** E6's DreamerV3 backfill found the real
+   99.3% result was a 4-run curriculum chain across 3 configs, not a single from-scratch training —
+   checked against `runs.jsonl`/`journal.md`, not assumed from the headline number. Reusing a
+   checkpoint-chain result as a baseline requires re-deriving what it actually cost, not just citing
+   the final percentage.
 
 ## Reproduction
 
@@ -250,3 +368,33 @@ Evaluate a checkpoint (use ≥300–400 episodes near the ceiling):
 Learned-vs-scripted on identical starts: `scripts/analysis/head2head_1000.py`.
 Failure-mode categorization: `scripts/analysis/categorize_misses.py`. Obs ablation:
 `scripts/analysis/ablate_obs.py`.
+
+### E6 — PPO vs DreamerV3
+
+Train PPO (repeat per seed):
+
+```bash
+./venv/bin/python scripts/train_ppo.py --seed 1 --total-steps 2000000 --num-envs 8 \
+  --eval-frac 0.05 --eval-episodes 100 --checkpoint-frac 0.10
+```
+
+Rebuild the DreamerV3 side's shared-format artifacts from its historical checkpoint lineage:
+
+```bash
+./venv/bin/python scripts/backfill_dreamer_artifacts.py --seed 1 --eval-episodes 100 --pre-final-eval-points 14
+```
+
+Generalization / robustness sweep on either algorithm's checkpoint (alternate target behaviors,
+observation noise/latency), independent of training:
+
+```bash
+./venv/bin/python scripts/eval.py --checkpoint results/ppo_vs_dreamer/runs/ppo/1/checkpoints/final.zip \
+  --target-behavior evasive --obs-noise-std 0.5 --episodes 100
+```
+
+One script builds every plot/table in this entry from the shared CSV/JSONL artifacts of both
+algorithms:
+
+```bash
+./venv/bin/python scripts/analysis/ppo_vs_dreamer_analysis.py
+```

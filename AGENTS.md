@@ -77,11 +77,24 @@ scripts/
   test_env.py            Random-agent baseline + gymnasium env_checker.
   smoke_test_dreamer.py  Full-pipeline end-to-end validation.
   plot_learning_curve.py / plot_results.py / plot_dubins.py / plot_waypoint_plan.py
+  train_ppo.py           PPO (stable-baselines3) on DroneChaseEnv — the E6 baseline. Same env,
+                         config, reward, spaces as DreamerV3; writes artifacts in the shared
+                         results/ppo_vs_dreamer/runs/ppo/<seed>/ layout (see ppo_vs_dreamer/ below).
+  backfill_dreamer_artifacts.py   Re-evaluates DreamerV3's historical chase-big checkpoint lineage
+                         on the SAME shared eval harness/format, so E6 compares like for like.
+  eval.py                Standalone generalization/robustness harness for EITHER algorithm's
+                         checkpoint: alternate target behaviors (hover/circle/figure8/evasive),
+                         observation noise/latency. Independent of training.
+  ppo_vs_dreamer/        Shared code: artifact_io.py (run-dir schema/writers), eval_common.py
+                         (the ONE place "capture/crash/target_problem/timeout" and capture_rate
+                         are defined, plus checkpoint loaders for both algorithms).
   analysis/              Campaign analysis/rendering tooling (NOT part of the guarded measurement
                          layer): head2head_1000.py (learned-vs-scripted, same starts),
                          categorize_misses.py (crash / near-miss / wander), ablate_obs.py,
                          scan_seeds.py, find_misses.py, find_far_catches.py, compare_*.py,
-                         render_chase_video.py / render_sidebyside.py / render_traj_npz.py, etc.
+                         render_chase_video.py / render_sidebyside.py / render_traj_npz.py,
+                         ppo_vs_dreamer_analysis.py (E6: builds every PPO-vs-DreamerV3 plot/table
+                         from the shared CSV/JSONL artifacts of both algorithms), etc.
                          These hardcode the repo root and expect to be run from it.
 
 eval/
@@ -89,7 +102,7 @@ eval/
   route_visualizer.py    Inspection route plots.
   episode_recorder.py    Frame capture during training rollouts.
 
-docs/reports/EXPERIMENTS.md   Consolidated log of every chase experiment (E1-E5) in one format. The
+docs/reports/EXPERIMENTS.md   Consolidated log of every chase experiment (E1-E6) in one format. The
                          binary artifacts they reference (videos, trajectories) stay gitignored.
 
 deploy/                  vast.ai GPU orchestration + AirSim/UE5 setup. See deploy/README.md.
@@ -293,6 +306,7 @@ caffeinate -i -w <training_pid> &
 | 1: Env + PyFlyt backend + random-agent baseline | done |
 | 2: DreamerV3 integration + inspection sanity convergence | done (rew ≈ +60) |
 | 3: Interception — Dubins target then two-drone chase | **chase SOLVED (~99.3%)** |
+| 3b: PPO baseline vs DreamerV3 on the solved chase task | **done — PPO far behind (3–10% vs 99%, 3 seeds, 2M steps)** |
 | 4: AirSim photorealistic validation | not started (shelved) |
 
 The **realistic two-drone chase is solved**. On the final task (`configs/target/chase_pursuit_big_v3.yaml`
@@ -308,6 +322,16 @@ the consolidated `docs/reports/EXPERIMENTS.md` (entry E5); analysis tooling in `
 
 The earlier ladder (`chase_veryeasy → chase_mid → chase_easy2`) reached ~70% on the easier cf2x
 `chase_easy2.yaml` and predates the redesign.
+
+**PPO baseline (E6).** Is the chase solvable without a world model? `stable-baselines3` PPO trained
+on the IDENTICAL `chase_pursuit_big_v3.yaml` task (3 seeds, 2,000,000 env_steps each, same env_steps
+counting convention as sheeprl) reached only **3–10% capture rate** — DreamerV3 reaches 99% in the
+same step budget. PPO learned to stop crashing (crash_rate ~50%→~5–10%) but never learned sustained
+interception. Full writeup, shared artifact format for both algorithms, and disclosed caveats (the
+DreamerV3 number is a re-evaluated historical curriculum lineage, not a fresh matched run) in
+`docs/reports/EXPERIMENTS.md` entry E6; code in `scripts/train_ppo.py`,
+`scripts/backfill_dreamer_artifacts.py`, `scripts/ppo_vs_dreamer/`, `scripts/eval.py`,
+`scripts/analysis/ppo_vs_dreamer_analysis.py`.
 
 ## Background docs
 

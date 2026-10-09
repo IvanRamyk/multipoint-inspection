@@ -1,0 +1,239 @@
+#!/usr/bin/env python3
+"""Standalone generalization / robustness harness — loads a checkpoint from
+EITHER algorithm and evaluates it away from the exact training distribution:
+alternate target behaviors, observation noise, and observation latency. This
+is deliberately decoupled from training (scripts/train_ppo.py never calls
+into this), so a new target behavior or noise model can be added without
+re-running anything.
+
+Writes results in the SAME eval.csv / eval_episodes/*.jsonl format the
+periodic training eval uses (scripts/ppo_vs_dreamer/eval_common.py), plus one
+extra column: mean per-step inference wall time.
+
+Target behaviors (via a small DroneChaseEnv subclass — the core env and its
+training config are untouched):
+  waypoints  (default) same as training: 2-opt non-self-intersecting route
+  hover      target holds its spawn position
+  circle     constant-radius horizontal circle around its spawn point
+  figure8    lemniscate around its spawn point
+  evasive    target actively steers AWAY from the pursuer (adversarial)
+
+Observation perturbations (applied to the pursuer's own `state` vector only —
+the target's true position/reward/catch logic are unaffected, matching how
+target_position_noise works in envs/core/config.py):
+  --obs-noise-std   i.i.d. Gaussian noise (meters or m/s) added every step
+  --obs-latency-steps   feed the policy an observation from N steps ago
+
+Usage:
+    ./venv/bin/python scripts/eval.py --checkpoint results/ppo_vs_dreamer/runs/ppo/1/checkpoints/final.zip \
+        --target-behavior circle --episodes 50
+
+    ./venv/bin/python scripts/eval.py --checkpoint resume_ckpts/best_332k_994pct.ckpt \
+        --algo dreamer_v3 --obs-noise-std 0.5 --obs-latency-steps 3 --episodes 50
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+import time
+from collections import deque
+from pathlib import Path
+
+import gymnasium as gym
+import numpy as np
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(PROJECT_ROOT))
+
+import envs  # noqa: F401
+from envs.core.config import EnvConfig
+from envs.tasks.drone_chase_env import DroneChaseEnv
+from scripts.ppo_vs_dreamer.artifact_io import EvalMetricsWriter, write_eval_episodes_jsonl
+from scripts.ppo_vs_dreamer.eval_common import (
+    EVAL_SEED_BASE,
+    aggregate_eval_results,
+    load_dreamer_policy,
+    load_ppo_policy,
+    run_episode,
+)
+
+TARGET_BEHAVIORS = ["waypoints", "hover", "circle", "figure8", "evasive"]
+
+_CIRCLE_RADIUS_M = 15.0
+_CIRCLE_PERIOD_STEPS = 900  # 30s @ 30Hz
+_FIG8_RADIUS_M = 15.0
+_FIG8_PERIOD_STEPS = 1200
+
+
+class GeneralizationChaseEnv(DroneChaseEnv):
+    """DroneChaseEnv with an overridable target motion law, for out-of-
+    distribution eval only. Training never uses this class."""
+
+    def __init__(self, *args, target_behavior: str = "waypoints", **kwargs):
+        super().__init__(*args, **kwargs)
+        assert target_behavior in TARGET_BEHAVIORS, target_behavior
+        self.target_behavior = target_behavior
+        self._center = None
+
+    def reset(self, *, seed=None, options=None):
+        obs, info = super().reset(seed=seed, options=options)
+        self._center = self.backend.get_target_state().position.copy()
+        return obs, info
+
+    def _target_command(self) -> np.ndarray:
+        if self.target_behavior == "waypoints":
+            return super()._target_command()
+
+        target = self.backend.get_target_state()
+        cap = self.config.chase_target_speed_cap
+        gain = self.config.chase_target_gain
+        t = self._step_count * self._dt
+
+        if self.target_behavior == "hover":
+            goal = self._center
+        elif self.target_behavior == "circle":
+            omega = 2 * np.pi / (_CIRCLE_PERIOD_STEPS * self._dt)
+            offset = _CIRCLE_RADIUS_M * np.array([np.cos(omega * t), np.sin(omega * t), 0.0])
+            goal = self._center + offset
+        elif self.target_behavior == "figure8":
+            omega = 2 * np.pi / (_FIG8_PERIOD_STEPS * self._dt)
+            offset = _FIG8_RADIUS_M * np.array([np.sin(omega * t), np.sin(omega * t) * np.cos(omega * t), 0.0])
+            goal = self._center + offset
+        elif self.target_behavior == "evasive":
+            drone = self.backend.get_drone_state()
+            away = target.position - drone.position
+            norm = np.linalg.norm(away[:2])
+            direction = away / norm if norm > 1e-6 else np.array([1.0, 0.0, 0.0])
+            cmd = cap * direction
+            cmd[2] = np.clip(gain * (self._center[2] - target.position[2]), -cap, cap)  # hold altitude
+            return cmd.astype(np.float32)
+        else:
+            raise ValueError(self.target_behavior)
+
+        cmd = gain * (goal - target.position)
+        return np.clip(cmd, -cap, cap).astype(np.float32)
+
+
+class PerturbedEnv(gym.Wrapper):
+    """Adds i.i.d. Gaussian noise and/or fixed-step latency to the pursuer's
+    OWN `state` observation. Unknown attributes (positions, target_positions,
+    velocities, config, backend, ...) pass through to the wrapped env via
+    gym.Wrapper's default __getattr__, so eval_common's run_episode /
+    collect_trajectory work unmodified."""
+
+    def __init__(self, env: gym.Env, noise_std: float, latency_steps: int, rng: np.random.Generator):
+        super().__init__(env)
+        self.noise_std = noise_std
+        self.latency_steps = latency_steps
+        self._rng = rng
+        self._buffer: deque = deque(maxlen=max(1, latency_steps + 1))
+
+    def _perturb(self, obs: dict) -> dict:
+        obs = dict(obs)
+        state = obs["state"].copy()
+        if self.noise_std > 0.0:
+            state = state + self._rng.normal(0.0, self.noise_std, size=state.shape).astype(np.float32)
+        obs["state"] = state
+        self._buffer.append(obs)
+        return self._buffer[0] if len(self._buffer) == self._buffer.maxlen else self._buffer[-1]
+
+    def reset(self, **kwargs):
+        obs, info = self.env.reset(**kwargs)
+        self._buffer.clear()
+        return self._perturb(obs), info
+
+    def step(self, action):
+        obs, reward, terminated, truncated, info = self.env.step(action)
+        return self._perturb(obs), reward, terminated, truncated, info
+
+
+def build_eval_env(config_path: str, target_behavior: str, noise_std: float,
+                    latency_steps: int, seed_for_noise: int) -> gym.Env:
+    cfg = EnvConfig.from_yaml(config_path)
+    env = GeneralizationChaseEnv(config=cfg, target_behavior=target_behavior)
+    if noise_std > 0.0 or latency_steps > 0:
+        env = PerturbedEnv(env, noise_std, latency_steps, np.random.default_rng(seed_for_noise))
+    return env
+
+
+def load_policy(checkpoint: str, algo: str, device: str, dreamer_run_config: str | None):
+    if algo == "auto":
+        algo = "ppo" if checkpoint.endswith(".zip") else "dreamer_v3"
+    if algo == "ppo":
+        return load_ppo_policy(checkpoint, device=device), algo
+    return load_dreamer_policy(checkpoint, dreamer_run_config), algo
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--checkpoint", required=True)
+    ap.add_argument("--algo", choices=["auto", "ppo", "dreamer_v3"], default="auto")
+    ap.add_argument("--dreamer-run-config", default=None,
+                     help="DreamerV3 only: path to that training run's Hydra config.yaml "
+                          "(algo/model hyperparams). Defaults to <ckpt>/../../config.yaml "
+                          "(the sheeprl run-dir layout) — pass this explicitly for checkpoints "
+                          "copied out of that layout, e.g. resume_ckpts/*.ckpt.")
+    ap.add_argument("--config-path", default="configs/target/chase_pursuit_big_v3.yaml")
+    ap.add_argument("--target-behavior", choices=TARGET_BEHAVIORS, default="waypoints")
+    ap.add_argument("--obs-noise-std", type=float, default=0.0)
+    ap.add_argument("--obs-latency-steps", type=int, default=0)
+    ap.add_argument("--episodes", type=int, default=100)
+    ap.add_argument("--seed-base", type=int, default=EVAL_SEED_BASE)
+    ap.add_argument("--device", default="cpu")
+    ap.add_argument("--out-dir", default=None,
+                     help="Defaults to results/ppo_vs_dreamer/generalization/<algo>/<scenario_tag>/")
+    args = ap.parse_args()
+
+    policy, algo = load_policy(args.checkpoint, args.algo, args.device, args.dreamer_run_config)
+
+    scenario_tag = (f"tb-{args.target_behavior}_noise-{args.obs_noise_std}_"
+                     f"lat-{args.obs_latency_steps}")
+    out_dir = Path(args.out_dir) if args.out_dir else Path(
+        f"results/ppo_vs_dreamer/generalization/{algo}/{scenario_tag}"
+    )
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    env = build_eval_env(args.config_path, args.target_behavior, args.obs_noise_std,
+                          args.obs_latency_steps, seed_for_noise=args.seed_base)
+
+    inference_times: list[float] = []
+    orig_act = policy.act
+
+    def timed_act(obs):
+        t0 = time.perf_counter()
+        a = orig_act(obs)
+        inference_times.append(time.perf_counter() - t0)
+        return a
+
+    policy.act = timed_act  # type: ignore[method-assign]
+
+    results = []
+    for i in range(args.episodes):
+        r = run_episode(env, policy, seed=args.seed_base + i, dt=1.0 / env.config.agent_hz)
+        r.eval_episode_id = i
+        results.append(r)
+        if (i + 1) % 20 == 0:
+            print(f"[eval.py] {i+1}/{args.episodes} ...", flush=True)
+    env.close()
+
+    aggregate = aggregate_eval_results(results)
+    aggregate["env_steps"] = -1  # not a training checkpoint step; see checkpoint path in eval.csv row context
+    aggregate["wall_time_sec"] = 0.0
+    aggregate["mean_inference_time_ms"] = float(np.mean(inference_times) * 1000) if inference_times else float("nan")
+
+    writer = EvalMetricsWriter(out_dir / "eval.csv")
+    writer.write_row(aggregate)
+    write_eval_episodes_jsonl(out_dir / "episodes.jsonl", [r.to_dict() for r in results])
+
+    print(f"\n=== {algo} :: {scenario_tag} :: {args.checkpoint} ===")
+    print(f"episodes={aggregate['episodes']}  capture_rate={aggregate['capture_rate']:.2%}  "
+          f"crash_rate={aggregate['crash_rate']:.2%}  timeout_rate={aggregate['timeout_rate']:.2%}  "
+          f"target_problem_rate={aggregate['target_problem_rate']:.2%}")
+    print(f"time_to_capture_mean={aggregate['time_to_capture_mean']:.1f}s  "
+          f"mean_inference_time_ms={aggregate['mean_inference_time_ms']:.3f}")
+    print(f"-> {out_dir}")
+
+
+if __name__ == "__main__":
+    main()
