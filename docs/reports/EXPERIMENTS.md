@@ -283,6 +283,7 @@ this table (`capture_rate_vs_env_steps.png`, `crash_rate_vs_env_steps.png`, etc.
    to PPO's curve) regardless of which config it was trained under — which is how a pre-v3
    checkpoint shows up crossing 90% at step 64,000: the v1/v2-trained policy already generalized
    strongly to v3 before any v3-specific fine-tuning, and the last 42k steps polished it to 99–100%.
+   **This confound was tested directly and ruled out — see the follow-up ablation below.**
 2. **Single Dreamer seed vs PPO's three.** There was no budget in this backfill to launch fresh
    multi-seed DreamerV3 GPU training; E5/E2's own earlier multi-seed studies (75.6% ±11.3% on an
    easier config) are the best evidence of DreamerV3's seed variance on this task family.
@@ -299,20 +300,70 @@ this table (`capture_rate_vs_env_steps.png`, `crash_rate_vs_env_steps.png`, etc.
    shared harness, not scraped from history) is the authoritative capture-rate source for both
    algorithms, used throughout the table above.
 
+**Follow-up ablation — was the gap just a cold start into a harder config?** Caveat 1 above is the
+one confound that could have explained the result away: DreamerV3 never learned `_v3.yaml` from
+scratch, it learned `chase_pursuit_big.yaml` (v1) and warm-started up. v1 is materially gentler for
+a model-free learner — 1200-step episodes instead of 2500 (so ~2× more terminal events per env_step,
+and an entire episode fits inside PPO's 2048-step rollout, keeping GAE credit assignment intact)
+and ~3× less accumulated `distance_penalty` per episode (PPO's starting return is −867 on v1 vs
+−2984 on v3). So: **PPO was retrained from scratch on v1 and scored on v3**, which is exactly how
+DreamerV3's v1-trained checkpoints were scored in the backfill — making the two curves directly
+comparable. 2 seeds, 500,000 env_steps each (≈6× the 84,000 steps DreamerV3 needed from scratch).
+
+| from-scratch run | budget | capture_rate on v3 | capture_rate on its OWN train config | catch events seen during training |
+|---|---|---|---|---|
+| DreamerV3 on v1 | 84,000 | **96%** | — | ~tens (ep_len 1200→407, return −1258→+190) |
+| PPO on v1 | 500,000 | **0–2%** | **0% / 1%** (on v1) | **1–2** |
+| PPO on v3 | 2,000,000 | 3–10% | 3–10% (on v3) | **3–8** |
+
+The confound is dead: on the gentler config, with 6× DreamerV3's budget, PPO does not learn the task
+even by its own easier standard — 0%/1% on v1 itself, with training episode length pinned at the
+1200-step timeout ceiling for the entire run. The single "catch" it recorded took 1.7 s, i.e. the
+target spawned essentially on top of it.
+
+The ablation also exposes the cleanest dissociation in this whole comparison — **PPO learns the
+DENSE reward terms and never learns the SPARSE one**:
+- v3 has `pursuer_ground_penalty` (dense, per-step). PPO trained on v3 drove its crash_rate from
+  ~50% down to 1–13% — it learned that term well.
+- v1 lacks that term. PPO trained on v1 crashes **44–87%** when scored on v3.
+- The catch reward is sparse (one terminal event). *Neither* PPO run ever learned it.
+
+So the reward is not "unusable by PPO" — PPO demonstrably responds to its dense components. What
+PPO cannot do is bootstrap the rare terminal event, and the dense shaping alone does not carry it
+there: `reward_shaping × (prev_dist − curr_dist)` only pays off under *sustained directed* motion,
+and gotcha 4 of this repo already documents that PID-damped random commands barely produce directed
+motion. DreamerV3 escapes that trap not by seeing more catches but by **differentiating through a
+learned model** — its actor is optimized on imagined rollouts (`horizon=15`) through a world model
+whose reward head has regressed the dense shaping from every transition, which is gradient-based
+trajectory optimization, not sampling. PPO can only stumble into the behaviour by chance.
+
 **Verdict.** On this specific, hard interception task, DreamerV3's model-based approach is not just
 better but **categorically** better within a realistic budget: 99% vs single-digit-percent after an
 identical 2,000,000-step budget, a gap PPO showed no sign of closing (its capture-rate curve is
-still flat at the end of training, not plateauing-but-rising). The most informative observation is
-*what* PPO learned instead: it suppressed crashes but never learned sustained pursuit — consistent
-with E5's own history, where the task only became learnable (for either algorithm, scripted or
-learned) once dense shaping, a time-decaying catch bonus, and a dense ground-avoidance penalty were
-added; PPO under the same reward apparently still can't propagate a sparse, 300-step-away catch
-signal back through 2M steps of model-free credit assignment as effectively as Dreamer's learned
-world model does through imagined rollouts. PPO is model-free sample-efficiency ceiling meeting a
-task that needs long-horizon planning — the textbook case for a model-based advantage.
+still flat at the end of training, not plateauing-but-rising), and the ablation above shows it is
+not an artefact of PPO's harder cold start. The most informative observation is *what* PPO learned
+instead: it reliably learned every DENSE reward term (crash_rate ~50%→1–13% once the dense ground
+penalty was in its training config) and never learned the SPARSE one (catch), across both configs
+and five independent runs. The binding constraint is therefore **rare-event bootstrapping, not
+reward design and not budget**: PPO observed 1–8 catch events per entire training run, and being
+on-policy it used each once before discarding it.
+
+One honest qualification on generality: this reward is not neutral ground. Every term in it
+(`reward_shaping`, `distance_penalty`, `catch_time_bonus`, `pursuer_ground_penalty`) was added
+across E1–E5 as a patch for a specific *DreamerV3* failure mode, so the task PPO was handed is the
+end product of five iterations of co-evolution with its opponent, with zero iterations of its own.
+The v1 ablation shows that co-evolution is not what decides the outcome — PPO fails on the
+pre-co-evolution config too — but a PPO-first reward design (graded proximity bonus, catch-radius
+curriculum, entropy bonus, rollout ≥ episode length) was never attempted and remains the obvious
+way to give the baseline a fair second chance. The defensible claim is therefore: *on this task,
+under a reward that makes the goal a rare terminal event, PPO is not competitive at any budget we
+can afford* — not that PPO is incapable of the task in principle.
 
 **Artifacts.** `results/ppo_vs_dreamer/runs/{ppo,dreamer_v3}/` (configs, run_info, train/eval CSVs,
-eval_episodes JSONL, checkpoints, trajectories — all gitignored); analysis outputs
+eval_episodes JSONL, checkpoints, trajectories — all gitignored); v1 ablation under
+`results/ppo_vs_dreamer/ablation_v1/` (reproduce with `--config-path
+configs/target/chase_pursuit_big.yaml --eval-config-path configs/target/chase_pursuit_big_v3.yaml
+--out-root results/ppo_vs_dreamer/ablation_v1/runs`); analysis outputs
 `results/ppo_vs_dreamer/analysis/` (plots, `final_best_comparison.csv`, `head_to_head.json`,
 `steps_to_reach_90pct.csv`). Code (tracked): `scripts/train_ppo.py`,
 `scripts/backfill_dreamer_artifacts.py`, `scripts/eval.py`, `scripts/ppo_vs_dreamer/{artifact_io,

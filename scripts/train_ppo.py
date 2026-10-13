@@ -57,6 +57,12 @@ from scripts.ppo_vs_dreamer.eval_common import (
 def parse_args(argv: list[str]) -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--config-path", default="configs/target/chase_pursuit_big_v3.yaml")
+    p.add_argument("--eval-config-path", default=None,
+                   help="Env config for the periodic held-out eval. Defaults to --config-path. "
+                        "Set it DIFFERENT from --config-path to measure transfer, e.g. train on "
+                        "chase_pursuit_big.yaml (v1) but score on _v3.yaml — which is exactly how "
+                        "DreamerV3's v1-trained checkpoints were scored in backfill_dreamer_artifacts.py, "
+                        "so the two curves stay comparable.")
     p.add_argument("--seed", type=int, required=True)
     p.add_argument("--total-steps", type=int, default=2_000_000)
     p.add_argument("--num-envs", type=int, default=8, help="Parallel envs (matches the S/fast DreamerV3 recipe's env.num_envs=8).")
@@ -113,7 +119,7 @@ class ArtifactCallback:
         self._last_ckpt_at = 0
         self._best_capture_rate = -1.0
         self._t0 = time.time()
-        self._eval_env = build_chase_env(args.config_path)
+        self._eval_env = build_chase_env(args.eval_config_path or args.config_path)
 
     # -- wiring into SB3's callback protocol, built as a closure-based
     # BaseCallback subclass at construction time (see build_sb3_callback) --
@@ -223,7 +229,7 @@ def build_sb3_callback(artifact_cb: ArtifactCallback):
 
 def main() -> None:
     args = parse_args(sys.argv[1:])
-    paths = RunPaths(algo="ppo", seed=args.seed)
+    paths = RunPaths(algo="ppo", seed=args.seed, root=Path(args.out_root))
     paths.make_dirs()
 
     env_config = EnvConfig.from_yaml(args.config_path)
@@ -248,6 +254,7 @@ def main() -> None:
         "budget": {"total_env_steps": args.total_steps},
         "eval": {
             "episodes": args.eval_episodes,
+            "config_path": args.eval_config_path or args.config_path,
             "seed_base": 100_000,
             "cadence_env_steps": max(args.n_steps * args.num_envs, int(args.total_steps * args.eval_frac)),
             "cadence_frac_requested": args.eval_frac,
