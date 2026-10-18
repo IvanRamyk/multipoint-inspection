@@ -337,6 +337,43 @@ learned model** — its actor is optimized on imagined rollouts (`horizon=15`) t
 whose reward head has regressed the dense shaping from every transition, which is gradient-based
 trajectory optimization, not sampling. PPO can only stumble into the behaviour by chance.
 
+**Second ablation — is the binding constraint really the rarity of the catch event?** The paragraph
+above hypothesised rare-event bootstrapping. That hypothesis was tested and **refuted.**
+`configs/target/chase_pursuit_big_ppo_cur.yaml` is identical to `_v3.yaml` in every field except
+`target_reach_distance: 1.2 → 5.0` (verified field-by-field through the `EnvConfig` dataclass, not
+by eyeballing the YAML) — a ~72× larger catch volume, and *more* generous than the 2.0–2.5 m radii
+E1's DreamerV3 curriculum itself used. PPO was trained on it (2 seeds, 500,000 steps) and scored on
+the real 1.2 m task. If catch-rarity were the constraint, `train_capture_rate` on the 5 m task
+should have climbed. It did not: **0–3%, with 1–3 catch events per run** — indistinguishable from
+the 1.2 m runs.
+
+The reason is visible in a metric the shared eval harness happens to record, `mean_action_change`
+(mean L2 change of the deterministic action between consecutive steps):
+
+| run | capture_rate (1.2 m) | mean min_distance (m) | **action change / step** |
+|---|---|---|---|
+| DreamerV3 final | 0.99 | 1.5 | **0.80** |
+| PPO v3-trained (2M), 3 seeds | 0.03–0.06 | 10–22 | 0.020–0.027 |
+| PPO v1-trained (500k), 2 seeds | 0.00–0.01 | 26–33 | 0.0024 |
+| PPO 5 m-curriculum (500k), 2 seeds | 0.01–0.02 | 27–30 | **0.0011** |
+
+DreamerV3 re-steers roughly **400–700× more per step** than any PPO run. PPO's deterministic policy
+emits a near-**constant** action — it picks one velocity vector and holds it, i.e. an open-loop
+straight-line drift, never a closed-loop mapping from target-relative position to a steering
+command. That is why enlarging the catch radius changes nothing: at a mean closest approach of
+~30 m, a 5 m radius is as unreachable as a 1.2 m one.
+
+So the corrected diagnosis is **policy collapse to an open-loop drift, upstream of any catch-event
+consideration** — and it is this environment's own documented failure mode (gotcha 1, "sparse
+rewards collapse the actor to *do nothing*"), reappearing in the one algorithm whose fix for it was
+never tuned. The mechanism is gotcha 4: PPO explores with temporally **uncorrelated** Gaussian noise
+(`log_std` stayed ≈0.95–0.98 of its init throughout), and under a PID-damped velocity controller at
+30 Hz such noise averages out to no net directed motion. The dense shaping term cannot rescue this,
+because it telescopes to `k·(d_initial − d_final)`, which is ≈0 in expectation for an undirected
+policy — so the only reward gradient PPO can actually feel is `distance_penalty`, whose local
+optimum *is* "drift toward where targets usually are and hold still". PPO is not failing to exploit
+a signal it can see; it is sitting in a local optimum that the dense terms actively stabilise.
+
 **Verdict.** On this specific, hard interception task, DreamerV3's model-based approach is not just
 better but **categorically** better within a realistic budget: 99% vs single-digit-percent after an
 identical 2,000,000-step budget, a gap PPO showed no sign of closing (its capture-rate curve is
@@ -344,9 +381,11 @@ still flat at the end of training, not plateauing-but-rising), and the ablation 
 not an artefact of PPO's harder cold start. The most informative observation is *what* PPO learned
 instead: it reliably learned every DENSE reward term (crash_rate ~50%→1–13% once the dense ground
 penalty was in its training config) and never learned the SPARSE one (catch), across both configs
-and five independent runs. The binding constraint is therefore **rare-event bootstrapping, not
-reward design and not budget**: PPO observed 1–8 catch events per entire training run, and being
-on-policy it used each once before discarding it.
+and five independent runs. The binding constraint is **neither budget nor catch-event rarity** —
+both were tested and ruled out by the two ablations above — but **collapse to an open-loop,
+near-constant-action policy**, a local optimum that the dense `distance_penalty` stabilises and
+that temporally-uncorrelated Gaussian exploration cannot escape under a PID-damped 30 Hz velocity
+controller.
 
 One honest qualification on generality: this reward is not neutral ground. Every term in it
 (`reward_shaping`, `distance_penalty`, `catch_time_bonus`, `pursuer_ground_penalty`) was added
@@ -355,9 +394,14 @@ end product of five iterations of co-evolution with its opponent, with zero iter
 The v1 ablation shows that co-evolution is not what decides the outcome — PPO fails on the
 pre-co-evolution config too — but a PPO-first reward design (graded proximity bonus, catch-radius
 curriculum, entropy bonus, rollout ≥ episode length) was never attempted and remains the obvious
-way to give the baseline a fair second chance. The defensible claim is therefore: *on this task,
-under a reward that makes the goal a rare terminal event, PPO is not competitive at any budget we
-can afford* — not that PPO is incapable of the task in principle.
+way to give the baseline a fair second chance — and the corrected diagnosis says exactly which of
+those knobs matters: the ones that attack **exploration and action correlation** (entropy bonus,
+temporally-correlated/OU action noise, action smoothing or a lower control rate), not the ones that
+attack catch-event rarity, which the radius ablation showed is not the bottleneck. The defensible
+claim is therefore: *under this reward and this exploration scheme, PPO collapses to an open-loop
+policy and is not competitive at any budget we can afford* — not that PPO is incapable of the task
+in principle, and notably not that model-free RL in general cannot solve it (an off-policy learner
+with replay, e.g. SAC, is the untested and arguably more apt comparison).
 
 **Artifacts.** `results/ppo_vs_dreamer/runs/{ppo,dreamer_v3}/` (configs, run_info, train/eval CSVs,
 eval_episodes JSONL, checkpoints, trajectories — all gitignored); v1 ablation under

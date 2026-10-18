@@ -1,0 +1,55 @@
+# PPO curriculum rung — IDENTICAL to chase_pursuit_big_v3.yaml except for ONE knob:
+# target_reach_distance 1.2 -> 5.0.
+#
+# Why this config exists (E6 follow-up). The E6 ablation showed PPO learns every DENSE
+# reward term (it drove crash_rate ~50% -> 1-13% once the dense ground penalty was in its
+# training config) but never learns the SPARSE one: it observed only 1-8 catch events in an
+# ENTIRE training run, on both v1 and v3. The stated diagnosis is that the binding constraint
+# is rare-event bootstrapping, not reward design and not budget.
+#
+# This config is the direct test of that diagnosis: make the terminal event NOT rare and see
+# whether PPO then learns pursuit. Exactly one variable changes from v3, so a positive result
+# is attributable to catch-event frequency and nothing else.
+#
+# This is not special pleading for PPO. E1's DreamerV3 curriculum ladder ran at catch radii of
+# 2.0-2.5 m (~20-25x the drone) before tightening; a radius curriculum is an affordance the
+# model-based side already had and the PPO baseline never got. 5.0 m is MORE generous than
+# E1 ever used, deliberately — if PPO fails even here, the diagnosis is confirmed strongly.
+#
+# Intended usage: train on THIS config, score on the real task, in one run —
+#   scripts/train_ppo.py --config-path configs/target/chase_pursuit_big_ppo_cur.yaml \
+#                        --eval-config-path configs/target/chase_pursuit_big_v3.yaml
+# so train.csv's train_capture_rate reports progress on the 5.0 m curriculum task while
+# eval.csv reports transfer to the real 1.2 m task on the shared fixed 100-episode seed set.
+flight_dome_size: 500.0
+target_reach_distance: 5.0           # <-- THE ONLY CHANGE vs v3 (was 1.2)
+target_altitude_min: 3.0
+target_altitude_max: 8.0
+
+drone_model: primitive_drone
+observe_depth: false
+
+chase_num_waypoints: 8
+chase_min_separation: 3.0
+chase_ordering: 2opt
+chase_spawn_radius: 55.0
+chase_target_speed_cap: 0.40
+chase_target_gain: 0.5
+chase_waypoint_reach: 1.5
+
+wind_enabled: false
+num_obstacles: 0
+
+max_episode_steps: 2500
+agent_hz: 30
+image_width: 64
+image_height: 64
+
+reward_shaping: 1.0
+distance_penalty: 0.01
+collision_penalty: -1000.0
+target_catch_reward: 150.0
+catch_time_bonus: 150.0
+
+pursuer_ground_margin: 2.0
+pursuer_ground_penalty: 8.0
