@@ -76,6 +76,14 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument("--ent-coef", type=float, default=0.0)
     p.add_argument("--vf-coef", type=float, default=0.5)
     p.add_argument("--max-grad-norm", type=float, default=0.5)
+    p.add_argument("--use-sde", action="store_true",
+                   help="Use generalized State-Dependent Exploration instead of independent "
+                        "per-step Gaussian noise. E6 measured that PPO's deterministic action "
+                        "barely changes between steps (~0.001 vs DreamerV3's 0.80), i.e. it "
+                        "collapses to an open-loop drift; gSDE's temporally-correlated noise is "
+                        "the direct test of whether uncorrelated exploration is the cause.")
+    p.add_argument("--sde-sample-freq", type=int, default=-1,
+                   help="Resample the gSDE noise matrix every N steps (-1 = once per rollout).")
     p.add_argument("--net-arch", default="256,256", help="Comma-separated hidden sizes, shared by pi and vf heads.")
     p.add_argument("--eval-frac", type=float, default=0.05, help="Run the fixed held-out eval every this fraction of total_steps.")
     p.add_argument("--eval-episodes", type=int, default=100)
@@ -276,6 +284,8 @@ def main() -> None:
             "ent_coef": args.ent_coef,
             "vf_coef": args.vf_coef,
             "max_grad_norm": args.max_grad_norm,
+            "use_sde": args.use_sde,
+            "sde_sample_freq": args.sde_sample_freq,
             "device": args.device,
         },
     }
@@ -299,6 +309,8 @@ def main() -> None:
         ent_coef=args.ent_coef,
         vf_coef=args.vf_coef,
         max_grad_norm=args.max_grad_norm,
+        use_sde=args.use_sde,
+        sde_sample_freq=args.sde_sample_freq,
         policy_kwargs={"net_arch": {"pi": net_arch, "vf": net_arch}},
         seed=args.seed,
         device=args.device,

@@ -374,6 +374,51 @@ policy — so the only reward gradient PPO can actually feel is `distance_penalt
 optimum *is* "drift toward where targets usually are and hold still". PPO is not failing to exploit
 a signal it can see; it is sitting in a local optimum that the dense terms actively stabilise.
 
+**Third and fourth ablations — planning horizon, and exploration.** Two further causes were
+hypothesised from the above and both were tested (1 seed, 500,000 steps, v3, train and eval on the
+real task).
+
+*Discount horizon (H1).* A genuine mismatch in the E6 setup: env, reward, spaces and `env_steps`
+were matched between the algorithms, but the **planning horizon was not** — PPO ran at
+stable-baselines3's default `gamma=0.99` (effective horizon 100 steps = 3.3 s) while DreamerV3 ran
+at `gamma=0.997` (333 steps = 11.1 s). At a realistic 525-step catch the terminal reward is
+discounted to 0.0051 for PPO versus 0.2065 for DreamerV3 — a **40× difference**, leaving the catch
+worth ~1.5 reward units against ~30 units of `distance_penalty` accruing inside PPO's own horizon.
+Arithmetically this predicted exactly the observed "drift and hold" optimum. Empirically it changed
+nothing: `gamma=0.997` gave 0% capture and 28.2 m mean closest approach, and adding `n_steps=2560`
+so an entire 2500-step episode fits inside one rollout gave 1% / 23.7 m. **Refuted** — the discount
+is irrelevant while the policy never comes within reach at all.
+
+*Exploration (H2).* Three arms: `ent_coef=0.01`; gSDE (`use_sde`, `sde_sample_freq=4`) for
+temporally-correlated state-dependent noise instead of independent per-step Gaussian; and both.
+
+| 500k steps, v3 | capture | min_distance | **action change/step** | crash |
+|---|---|---|---|---|
+| DreamerV3 (reference) | 0.99 | 1.5 m | **0.80** | **0.00** |
+| PPO baseline (2M steps) | 0.06 | 18.4 m | 0.020 | 0.13 |
+| H1-A `gamma=0.997` | 0.00 | 28.2 m | 0.0007 | 0.09 |
+| H1-B `gamma` + rollout | 0.01 | 23.7 m | 0.0010 | 0.03 |
+| H2-A `ent_coef=0.01` | 0.01 | 31.0 m | 0.0012 | 0.21 |
+| H2-B **gSDE** | 0.00 | 26.3 m | **0.067** | **0.80** |
+| H2-C gSDE + entropy | 0.00 | 36.4 m | 0.062 | 0.60 |
+
+`ent_coef` did not move action smoothness at all (0.001) — entropy pressure is not what pins the
+policy. gSDE **did**: it raised action change ~60×, the only intervention of six ever to move that
+number. But it did not produce pursuit — it produced **crashes in 80% of episodes**, flat from the
+first eval onward, with `min_distance` essentially unchanged and episode returns collapsing to
+−20,000 as the −1000 collision penalty compounded. **Refuted** in any useful sense.
+
+This failure is the most informative result in E6, because of the contrast it exposes: DreamerV3
+runs at action change **0.80 with a 0.00 crash rate** — 12× more action variation than gSDE-PPO and
+*zero* instability. So the discriminating variable is **not how much a policy varies its command**
+(the env's PID velocity controller punishes aggressive uncoordinated commands with exactly the
+instability gSDE triggered — see gotcha 9's note on the ±1 corners), but **whether those variations
+are purposeful**. Dreamer does not search for the steering law by sampling; it *computes* it, by
+differentiating imagined rollouts through a learned model whose reward head has regressed the dense
+shaping from every transition. PPO must find the same law by sampling, and in this environment
+sampling produces either no motion (white noise under PID damping) or uncontrolled motion (gSDE) —
+never directed motion.
+
 **Verdict.** On this specific, hard interception task, DreamerV3's model-based approach is not just
 better but **categorically** better within a realistic budget: 99% vs single-digit-percent after an
 identical 2,000,000-step budget, a gap PPO showed no sign of closing (its capture-rate curve is
@@ -381,11 +426,16 @@ still flat at the end of training, not plateauing-but-rising), and the ablation 
 not an artefact of PPO's harder cold start. The most informative observation is *what* PPO learned
 instead: it reliably learned every DENSE reward term (crash_rate ~50%→1–13% once the dense ground
 penalty was in its training config) and never learned the SPARSE one (catch), across both configs
-and five independent runs. The binding constraint is **neither budget nor catch-event rarity** —
-both were tested and ruled out by the two ablations above — but **collapse to an open-loop,
-near-constant-action policy**, a local optimum that the dense `distance_penalty` stabilises and
-that temporally-uncorrelated Gaussian exploration cannot escape under a PID-damped 30 Hz velocity
-controller.
+and five independent runs. **Six candidate causes were hypothesised and all six tested and ruled
+out**: training budget (2M vs DreamerV3's 84k), cold start into a harder config (v1 ablation),
+catch-event rarity (5 m radius, ~72× the catch volume), discount horizon (`gamma` 0.997, matching
+DreamerV3), exploration pressure (`ent_coef`), and exploration temporal correlation (gSDE). What
+survives is not a tunable: PPO **collapses to an open-loop, near-constant-action policy**, and the
+single intervention that did break that collapse (gSDE) bought uncontrolled motion — 80% crashes —
+rather than pursuit, while DreamerV3 sustains 12× more action variation than gSDE at a 0.00 crash
+rate. The discriminating variable is therefore not exploration magnitude, correlation, horizon or
+budget, but whether the steering law is **searched for by sampling or computed by differentiating a
+model**.
 
 One honest qualification on generality: this reward is not neutral ground. Every term in it
 (`reward_shaping`, `distance_penalty`, `catch_time_bonus`, `pursuer_ground_penalty`) was added
@@ -394,14 +444,17 @@ end product of five iterations of co-evolution with its opponent, with zero iter
 The v1 ablation shows that co-evolution is not what decides the outcome — PPO fails on the
 pre-co-evolution config too — but a PPO-first reward design (graded proximity bonus, catch-radius
 curriculum, entropy bonus, rollout ≥ episode length) was never attempted and remains the obvious
-way to give the baseline a fair second chance — and the corrected diagnosis says exactly which of
-those knobs matters: the ones that attack **exploration and action correlation** (entropy bonus,
-temporally-correlated/OU action noise, action smoothing or a lower control rate), not the ones that
-attack catch-event rarity, which the radius ablation showed is not the bottleneck. The defensible
-claim is therefore: *under this reward and this exploration scheme, PPO collapses to an open-loop
-policy and is not competitive at any budget we can afford* — not that PPO is incapable of the task
-in principle, and notably not that model-free RL in general cannot solve it (an off-policy learner
-with replay, e.g. SAC, is the untested and arguably more apt comparison).
+way to give the baseline a fair second chance — though the four hyperparameter-level attempts above
+(horizon, rollout length, entropy, noise correlation) all failed, which lowers the prior that any
+further PPO-side knob is the answer. The defensible claim is therefore: *under this reward, PPO
+collapses to an open-loop policy, and six independent attempts to attribute that collapse to budget,
+task difficulty, goal rarity, planning horizon or exploration all failed* — not that PPO is
+incapable of the task in principle, and notably **not** that model-free RL in general cannot solve
+it. The single most valuable untested comparison is **SAC**: off-policy, so rare events are replayed
+rather than discarded, and learning a bootstrapped Q-function rather than Monte-Carlo returns, which
+is a genuinely different credit-assignment mechanism rather than another knob on this one. Until SAC
+is run, the honest scope of E6 is "model-based beats *on-policy* model-free here", not "model-based
+beats model-free here".
 
 **Artifacts.** `results/ppo_vs_dreamer/runs/{ppo,dreamer_v3}/` (configs, run_info, train/eval CSVs,
 eval_episodes JSONL, checkpoints, trajectories — all gitignored); v1 ablation under
