@@ -369,6 +369,12 @@ class ArtifactCallback:
             ("train/approx_kl", "algo_approx_kl"),
             ("train/clip_fraction", "algo_clip_fraction"),
             ("train/explained_variance", "algo_explained_variance"),
+            # SAC keys (train_sac.py reuses this callback; the two sets are disjoint,
+            # so whichever algo is running simply finds its own and skips the rest).
+            ("train/actor_loss", "algo_actor_loss"),
+            ("train/critic_loss", "algo_critic_loss"),
+            ("train/ent_coef", "algo_ent_coef"),
+            ("train/ent_coef_loss", "algo_ent_coef_loss"),
         ]:
             if key in nv:
                 row[col] = float(nv[key])
