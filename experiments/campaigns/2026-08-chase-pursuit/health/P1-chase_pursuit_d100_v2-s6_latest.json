@@ -1,0 +1,31 @@
+{
+  "verdict": "healthy",
+  "reasons": [
+    "all monitored signals within expected ranges"
+  ],
+  "evidence": {
+    "run_dir": "logs/runs/dreamer_v3/DroneChase-sheeprl-v0/2026-08-31_21-08-07_dreamer_v3_DroneChase-sheeprl-v0_6/version_0",
+    "last_step": 12000,
+    "n_points": 4,
+    "event_age_minutes": 3.3,
+    "max_episode_steps": null,
+    "reward_last": -1172.094,
+    "reward_mean": -1279.855,
+    "reward_min": -1552.017,
+    "reward_max": -1106.591,
+    "reward_recent_mean": -1230.406,
+    "reward_slope_per_1k_steps": 58.312,
+    "window_points": 2,
+    "reward_improvement": 98.8981,
+    "reward_improvement_stderr": 222.7129,
+    "ep_len_last": 452.6,
+    "ep_len_recent_mean": 352.6,
+    "sps_train_recent": 0.58,
+    "wm_loss_recent_mean": 7.4257,
+    "wm_loss_trailing_median": 6.5088,
+    "kl_baseline_median": 4.1681,
+    "kl_recent_mean": 5.4583,
+    "nan_tags": []
+  },
+  "checked_at": "2026-08-31T22:33:55Z"
+}
