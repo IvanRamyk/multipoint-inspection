@@ -54,6 +54,172 @@ from scripts.ppo_vs_dreamer.eval_common import (
 )
 
 
+class ActionRepeatWrapper:
+    """Hold each action for `repeat` consecutive env steps.
+
+    Two effects, both aimed at the E6 finding that PPO collapses to an
+    open-loop near-constant action: a held command produces actual
+    DISPLACEMENT instead of the jitter that white per-step noise produces
+    under a PID-damped 30 Hz velocity controller, and the decision horizon
+    shrinks by `repeat` (2500 env steps -> 625 decisions at repeat=4).
+
+    env_steps accounting: one agent decision == `repeat` env.step() calls, so
+    the caller must scale SB3's num_timesteps by `repeat` to stay on the
+    shared env_steps axis (see ArtifactCallback.env_steps).
+    """
+
+    def __init__(self, env, repeat: int) -> None:
+        import gymnasium as gym
+        self._gym = gym
+        self.env = env
+        self.repeat = int(repeat)
+        self.observation_space = env.observation_space
+        self.action_space = env.action_space
+        self.metadata = getattr(env, "metadata", {})
+        self.spec = getattr(env, "spec", None)
+
+    def __getattr__(self, name):
+        return getattr(self.__dict__["env"], name)
+
+    @property
+    def unwrapped(self):
+        return self.env.unwrapped
+
+    def reset(self, **kwargs):
+        return self.env.reset(**kwargs)
+
+    def step(self, action):
+        total_reward = 0.0
+        terminated = truncated = False
+        obs = info = None
+        for _ in range(self.repeat):
+            obs, reward, terminated, truncated, info = self.env.step(action)
+            total_reward += float(reward)
+            if terminated or truncated:
+                break
+        return obs, total_reward, terminated, truncated, info
+
+    def close(self):
+        return self.env.close()
+
+
+class ClosingSpeedRewardWrapper:
+    """Add a dense closing-speed term: coef * dot(v_pursuer, unit_vector_to_target).
+
+    This directly rewards the steering law PPO could not discover by sampling
+    (E6: six ablations). It CHANGES THE REWARD, so any run using it is a
+    separately-labelled result and is NOT comparable to the E6 headline
+    numbers. Deliberately applied to the TRAINING env only — the eval env
+    always scores the true task reward, so eval.csv stays comparable.
+    """
+
+    def __init__(self, env, coef: float) -> None:
+        self.env = env
+        self.coef = float(coef)
+        self.observation_space = env.observation_space
+        self.action_space = env.action_space
+        self.metadata = getattr(env, "metadata", {})
+        self.spec = getattr(env, "spec", None)
+
+    def __getattr__(self, name):
+        return getattr(self.__dict__["env"], name)
+
+    @property
+    def unwrapped(self):
+        return self.env.unwrapped
+
+    def reset(self, **kwargs):
+        return self.env.reset(**kwargs)
+
+    def step(self, action):
+        obs, reward, terminated, truncated, info = self.env.step(action)
+        base = self.env.unwrapped
+        drone = base.backend.get_drone_state()
+        target = base.backend.get_target_state()
+        rel = target.position - drone.position
+        dist = float(np.linalg.norm(rel))
+        if dist > 1e-6:
+            closing = float(np.dot(drone.velocity, rel / dist))
+            reward = float(reward) + self.coef * closing
+        return obs, reward, terminated, truncated, info
+
+    def close(self):
+        return self.env.close()
+
+
+class ProximityPotentialWrapper:
+    """Potential-based shaping whose potential is STEEP near contact.
+
+    The env's built-in `reward_shaping` is linear in distance, so closing from
+    5 m to 1.2 m is worth exactly as much as closing from 50 m to 46.2 m — the
+    final metres carry no extra gradient. That is precisely where every PPO
+    recipe stalls: min_distance falls to 3.5-8 m and then capture_rate stops
+    rising (E4/E5/E6).
+
+    Phi(s) = coef * exp(-dist / scale) concentrates the gradient in the last
+    few metres. Applied as potential-based shaping,
+
+        r += gamma * Phi(s') - Phi(s)
+
+    it telescopes over an episode to gamma-discounted endpoint terms, so —
+    unlike a flat per-step proximity bonus — it CANNOT be farmed by hovering
+    just outside the catch radius, and it leaves the optimal policy unchanged
+    (Ng et al., 1999). Training env only; eval always scores the true reward.
+    """
+
+    def __init__(self, env, coef: float, scale: float, gamma: float, form: str = "exp") -> None:
+        self.env = env
+        self.coef = float(coef)
+        self.scale = max(1e-6, float(scale))
+        self.gamma = float(gamma)
+        # "exp": Phi = coef * exp(-d/scale). |dPhi/dd| is MAXIMAL at contact.
+        # "log": Phi = -coef * ln(d + scale). |dPhi/dd| = coef/(d+scale), i.e.
+        #        multi-scale -- gentle at 50 m, ~30x stronger at 1.2 m -- without
+        #        any hand-set threshold. (A Gaussian exp(-d^2/2s^2) was rejected:
+        #        its derivative -(d/s^2)exp(...) VANISHES at d=0, concentrating
+        #        gradient at d=s and leaving the final metres flat, which is the
+        #        opposite of what the terminal-precision stall needs.)
+        self.form = form
+        self.observation_space = env.observation_space
+        self.action_space = env.action_space
+        self.metadata = getattr(env, "metadata", {})
+        self.spec = getattr(env, "spec", None)
+        self._prev_phi = 0.0
+
+    def __getattr__(self, name):
+        return getattr(self.__dict__["env"], name)
+
+    @property
+    def unwrapped(self):
+        return self.env.unwrapped
+
+    def _phi(self) -> float:
+        base = self.env.unwrapped
+        d = base.backend.get_drone_state().position
+        t = base.backend.get_target_state().position
+        dist = float(np.linalg.norm(t - d))
+        if self.form == "log":
+            return -self.coef * float(np.log(dist + self.scale))
+        return self.coef * float(np.exp(-dist / self.scale))
+
+    def reset(self, **kwargs):
+        out = self.env.reset(**kwargs)
+        self._prev_phi = self._phi()
+        return out
+
+    def step(self, action):
+        obs, reward, terminated, truncated, info = self.env.step(action)
+        phi = self._phi()
+        # Terminal states have Phi == 0 by convention, otherwise the telescoping
+        # guarantee breaks and the agent can gain reward by ending the episode.
+        reward = float(reward) + (0.0 if terminated else self.gamma * phi) - self._prev_phi
+        self._prev_phi = phi
+        return obs, reward, terminated, truncated, info
+
+    def close(self):
+        return self.env.close()
+
+
 def parse_args(argv: list[str]) -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--config-path", default="configs/target/chase_pursuit_big_v3.yaml")
@@ -84,6 +250,32 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
                         "the direct test of whether uncorrelated exploration is the cause.")
     p.add_argument("--sde-sample-freq", type=int, default=-1,
                    help="Resample the gSDE noise matrix every N steps (-1 = once per rollout).")
+    p.add_argument("--vecnormalize", action="store_true",
+                   help="Running-mean/std normalisation of observations AND rewards (SB3 "
+                        "VecNormalize). The raw obs mixes absolute positions up to +-55 m with "
+                        "velocities, and rewards span -1000..+300; standard practice for PPO on "
+                        "continuous control and absent from the E6 baseline. Eval reuses the "
+                        "training statistics (never updates them).")
+    p.add_argument("--action-repeat", type=int, default=1,
+                   help="Hold each action for N env steps. env_steps stays on the shared axis "
+                        "(num_timesteps x N); the eval env uses the same N so the policy is "
+                        "scored at the control rate it trained at.")
+    p.add_argument("--proximity-coef", type=float, default=0.0,
+                   help="Coefficient of the steep proximity POTENTIAL (training env only). "
+                        "Potential-based, so it cannot be farmed by hovering and does not change "
+                        "the optimal policy; it only concentrates gradient in the final metres, "
+                        "where the env's linear reward_shaping provides none.")
+    p.add_argument("--proximity-scale", type=float, default=3.0,
+                   help="Length scale (m) of the proximity potential exp(-dist/scale). Smaller = "
+                        "gradient concentrated harder on the last metres.")
+    p.add_argument("--proximity-form", choices=["exp","log"], default="exp",
+                   help="Shape of the proximity potential. exp: coef*exp(-d/scale), gradient "
+                        "maximal at contact. log: -coef*ln(d+scale), multi-scale (gentle far, "
+                        "~30x stronger at 1.2 m) with no hand-set threshold.")
+    p.add_argument("--closing-speed-coef", type=float, default=0.0,
+                   help="Dense closing-speed reward coefficient, TRAINING env only. Non-zero "
+                        "CHANGES THE REWARD -> separately-labelled result, not comparable to the "
+                        "E6 headline. Eval always scores the true task reward.")
     p.add_argument("--net-arch", default="256,256", help="Comma-separated hidden sizes, shared by pi and vf heads.")
     p.add_argument("--eval-frac", type=float, default=0.05, help="Run the fixed held-out eval every this fraction of total_steps.")
     p.add_argument("--eval-episodes", type=int, default=100)
@@ -94,13 +286,22 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     return p.parse_args(argv)
 
 
-def make_train_vecenv(config_path: str, seed: int, num_envs: int, vecenv: str):
+def make_train_vecenv(config_path: str, seed: int, num_envs: int, vecenv: str,
+                       action_repeat: int = 1, closing_speed_coef: float = 0.0,
+                       proximity_coef: float = 0.0, proximity_scale: float = 3.0,
+                       proximity_form: str = "exp", gamma: float = 0.99):
     from stable_baselines3.common.monitor import Monitor
     from stable_baselines3.common.vec_env import DummyVecEnv, SubprocVecEnv
 
     def _make(rank: int):
         def _init():
             env = build_chase_env(config_path)
+            if closing_speed_coef != 0.0:
+                env = ClosingSpeedRewardWrapper(env, closing_speed_coef)
+            if proximity_coef != 0.0:
+                env = ProximityPotentialWrapper(env, proximity_coef, proximity_scale, gamma, proximity_form)
+            if action_repeat > 1:
+                env = ActionRepeatWrapper(env, action_repeat)
             env = Monitor(env, info_keywords=("is_success",))
             return env
         return _init
@@ -117,8 +318,13 @@ class ArtifactCallback:
     def __init__(self, paths: RunPaths, args: argparse.Namespace, base_config: dict[str, Any]):
         self.paths = paths
         self.args = args
-        self.eval_every = max(args.n_steps * args.num_envs, int(args.total_steps * args.eval_frac))
-        self.checkpoint_every = max(args.n_steps * args.num_envs, int(args.total_steps * args.checkpoint_frac))
+        # One agent decision == action_repeat env steps; everything written to the
+        # shared artifacts stays on the ENV-STEP axis so PPO and DreamerV3 remain
+        # directly comparable regardless of control rate.
+        self.step_scale = max(1, int(args.action_repeat))
+        decision_steps_per_rollout = args.n_steps * args.num_envs * self.step_scale
+        self.eval_every = max(decision_steps_per_rollout, int(args.total_steps * args.eval_frac))
+        self.checkpoint_every = max(decision_steps_per_rollout, int(args.total_steps * args.checkpoint_frac))
         self.train_writer = TrainMetricsWriter(paths.train_csv_path)
         self.eval_writer = EvalMetricsWriter(paths.eval_csv_path)
         self._episode_count = 0
@@ -127,7 +333,20 @@ class ArtifactCallback:
         self._last_ckpt_at = 0
         self._best_capture_rate = -1.0
         self._t0 = time.time()
-        self._eval_env = build_chase_env(args.eval_config_path or args.config_path)
+        # Eval env: SAME control rate as training (action repeat applies), but the
+        # TRUE task reward -- the closing-speed shaping is training-only, so
+        # eval.csv keeps measuring the real task.
+        eval_env = build_chase_env(args.eval_config_path or args.config_path)
+        if self.step_scale > 1:
+            eval_env = ActionRepeatWrapper(eval_env, self.step_scale)
+        self._eval_env = eval_env
+        self._eval_dt = self.step_scale / eval_env.unwrapped.config.agent_hz
+        # Set by main() once VecNormalize exists; eval must normalise observations
+        # with the TRAINING statistics and never update them.
+        self.vecnorm = None
+
+    def env_steps(self, model) -> int:
+        return int(model.num_timesteps) * self.step_scale
 
     # -- wiring into SB3's callback protocol, built as a closure-based
     # BaseCallback subclass at construction time (see build_sb3_callback) --
@@ -135,7 +354,7 @@ class ArtifactCallback:
     def log_train_row(self, model) -> None:
         ep_buf = list(model.ep_info_buffer)
         row = {
-            "env_steps": model.num_timesteps,
+            "env_steps": self.env_steps(model),
             "wall_time_sec": round(time.time() - self._t0, 3),
             "episodes": self._episode_count,
             "train_return_mean": float(np.mean([e["r"] for e in ep_buf])) if ep_buf else float("nan"),
@@ -159,7 +378,7 @@ class ArtifactCallback:
               f"wall={row['wall_time_sec']:.0f}s", flush=True)
 
     def maybe_eval_and_checkpoint(self, model) -> None:
-        ts = model.num_timesteps
+        ts = self.env_steps(model)
         if ts - self._last_ckpt_at >= self.checkpoint_every:
             self._last_ckpt_at = ts
             self._save_checkpoint(model, f"step_{ts}")
@@ -170,7 +389,7 @@ class ArtifactCallback:
     def final(self, model) -> None:
         self.log_train_row(model)
         self._save_checkpoint(model, "final")
-        self._run_eval(model, model.num_timesteps, is_final=True)
+        self._run_eval(model, self.env_steps(model), is_final=True)
         self._save_trajectories(model)
         self._eval_env.close()
 
@@ -178,10 +397,10 @@ class ArtifactCallback:
         model.save(str(self.paths.checkpoints_dir / tag))
 
     def _run_eval(self, model, ts: int, is_final: bool = False) -> None:
-        policy = SB3Policy(model)
+        policy = SB3Policy(model, self.vecnorm)
         t_eval0 = time.time()
         print(f"[eval] running {self.args.eval_episodes}-episode fixed eval @ env_steps={ts} ...", flush=True)
-        aggregate, results = run_eval_set(self._eval_env, policy, episodes=self.args.eval_episodes)
+        aggregate, results = run_eval_set(self._eval_env, policy, episodes=self.args.eval_episodes, dt=self._eval_dt)
         aggregate["env_steps"] = ts
         aggregate["wall_time_sec"] = round(time.time() - self._t0, 3)
         self.eval_writer.write_row(aggregate)
@@ -194,7 +413,7 @@ class ArtifactCallback:
             self._save_checkpoint(model, "best")
 
     def _save_trajectories(self, model) -> None:
-        policy = SB3Policy(model)
+        policy = SB3Policy(model, self.vecnorm)
         for i in range(TRAJECTORY_EPISODES_DEFAULT):
             seed = TRAJECTORY_SEED_BASE + i
             traj = collect_trajectory(self._eval_env, policy, seed=seed)
@@ -205,13 +424,19 @@ class ArtifactCallback:
 class SB3Policy:
     """Adapts an SB3 model to the eval_common.Policy interface (deterministic)."""
 
-    def __init__(self, model) -> None:
+    def __init__(self, model, vecnorm=None) -> None:
         self.model = model
+        # VecNormalize statistics from TRAINING. normalize_obs() is read-only —
+        # the running stats are only updated inside VecNormalize.step(), so
+        # evaluation can never leak into them.
+        self.vecnorm = vecnorm
 
     def reset(self) -> None:
         pass  # PPO's MLP policy is stateless (no recurrent state to reset)
 
     def act(self, obs: dict[str, np.ndarray]) -> np.ndarray:
+        if self.vecnorm is not None:
+            obs = self.vecnorm.normalize_obs(obs)
         action, _ = self.model.predict(obs, deterministic=True)
         return action
 
@@ -253,7 +478,7 @@ def main() -> None:
             "config_path": args.config_path,
             "agent_hz": env_config.agent_hz,
             "max_episode_steps": env_config.max_episode_steps,
-            "action_repeat": 1,
+            "action_repeat": args.action_repeat,
             "num_envs": args.num_envs,
             "observation_space": {"state": [15]},
             "action_space": {"shape": [3], "low": -1.0, "high": 1.0, "scale_mps": 5.0},
@@ -286,6 +511,12 @@ def main() -> None:
             "max_grad_norm": args.max_grad_norm,
             "use_sde": args.use_sde,
             "sde_sample_freq": args.sde_sample_freq,
+            "vecnormalize": args.vecnormalize,
+            "action_repeat": args.action_repeat,
+            "closing_speed_coef": args.closing_speed_coef,
+            "proximity_coef": args.proximity_coef,
+            "proximity_scale": args.proximity_scale,
+            "proximity_form": args.proximity_form,
             "device": args.device,
         },
     }
@@ -294,7 +525,18 @@ def main() -> None:
     from stable_baselines3 import PPO
     from stable_baselines3.common.logger import configure
 
-    vec_env = make_train_vecenv(args.config_path, args.seed, args.num_envs, args.vecenv)
+    vec_env = make_train_vecenv(args.config_path, args.seed, args.num_envs, args.vecenv,
+                                 action_repeat=args.action_repeat,
+                                 closing_speed_coef=args.closing_speed_coef,
+                                 proximity_coef=args.proximity_coef,
+                                 proximity_scale=args.proximity_scale,
+                                 proximity_form=args.proximity_form,
+                                 gamma=args.gamma)
+    vecnorm = None
+    if args.vecnormalize:
+        from stable_baselines3.common.vec_env import VecNormalize
+        vec_env = VecNormalize(vec_env, norm_obs=True, norm_reward=True, clip_obs=10.0)
+        vecnorm = vec_env
 
     model = PPO(
         "MultiInputPolicy",
@@ -338,13 +580,15 @@ def main() -> None:
     write_run_info(paths, run_info)
 
     artifact_cb = ArtifactCallback(paths, args, config)
+    artifact_cb.vecnorm = vecnorm
     sb3_callback = build_sb3_callback(artifact_cb)
 
     print(f"[train_ppo] seed={args.seed} total_steps={args.total_steps} num_envs={args.num_envs} "
           f"n_steps={args.n_steps} -> {paths.run_dir}", flush=True)
     t_start = time.time()
     try:
-        model.learn(total_timesteps=args.total_steps, callback=sb3_callback)
+        model.learn(total_timesteps=args.total_steps // max(1, args.action_repeat),
+                    callback=sb3_callback)
     finally:
         artifact_cb.final(model)
         vec_env.close()

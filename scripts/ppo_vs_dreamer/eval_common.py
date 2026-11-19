@@ -279,6 +279,12 @@ def collect_trajectory(env: DroneChaseEnv, policy: Policy, seed: int) -> dict[st
     target_vel = np.array(env.target_velocities)
     actions_arr = np.array(actions)
     n = len(pursuer_pos)
+    # Under action repeat one decision spans several env steps, so the action
+    # list is shorter than the per-env-step position track. Expand it so every
+    # column of the trajectory file is indexed by the same env-step axis.
+    if len(actions_arr) and len(actions_arr) < n:
+        reps = int(np.ceil(n / len(actions_arr)))
+        actions_arr = np.repeat(actions_arr, reps, axis=0)[:n]
     return {
         "t": np.arange(n) * dt,
         "pursuer_pos": pursuer_pos,

@@ -80,6 +80,14 @@ scripts/
   train_ppo.py           PPO (stable-baselines3) on DroneChaseEnv — the E6 baseline. Same env,
                          config, reward, spaces as DreamerV3; writes artifacts in the shared
                          results/ppo_vs_dreamer/runs/ppo/<seed>/ layout (see ppo_vs_dreamer/ below).
+                         Also carries the PPO-improvement knobs (all optional, all OFF by default
+                         so the fair baseline is unchanged): --vecnormalize, --action-repeat N
+                         (env_steps stays on the shared axis), --use-sde, --gamma, --eval-config-path
+                         (train on one config, score on another), and two TRAINING-ONLY reward
+                         wrappers — --closing-speed-coef (dense dot(v, u_target)) and
+                         --proximity-coef/--proximity-form {exp,log} (potential-based, steep near
+                         contact). Reward wrappers never touch the eval env, so eval.csv keeps
+                         measuring the true task. See docs/reports/ITERATIONS_LOG.md.
   backfill_dreamer_artifacts.py   Re-evaluates DreamerV3's historical chase-big checkpoint lineage
                          on the SAME shared eval harness/format, so E6 compares like for like.
   eval.py                Standalone generalization/robustness harness for EITHER algorithm's
@@ -104,6 +112,10 @@ eval/
 
 docs/reports/EXPERIMENTS.md   Consolidated log of every chase experiment (E1-E6) in one format. The
                          binary artifacts they reference (videos, trajectories) stay gitignored.
+docs/reports/ITERATIONS_LOG.md   Chronological record of every ATTEMPT in the PPO-vs-DreamerV3
+                         campaign, including the failed ones and the four of my own diagnoses that
+                         later experiments refuted. EXPERIMENTS.md holds finished results;
+                         this holds the path and the dead ends.
 
 deploy/                  vast.ai GPU orchestration + AirSim/UE5 setup. See deploy/README.md.
 
