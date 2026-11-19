@@ -19,10 +19,15 @@ pursuit law is hand-coded. A scripted lead-pursuit controller is the reference b
 | E3 | chase_open (pursuit-forcing) | Aug 31 | cf2x | state+depth | 0.75 m | 1.5 m/s | — | *no learned eval* | design flaw: bounded spawn still gives cheap catches — superseded |
 | E4 | chase-pursuit (65 m far-spawn) | Aug 31–Sep 1 | cf2x | state+depth | ~1 m | ~2 m/s | S | 2.2% (3 seeds) | genuine **active pursuit** but undertrained (align 0.13 < 0.48) — clean negative |
 | E5 | **chase-big (redesign)** | Sep 2026 | primitive_drone ~45 cm | **state-only** | 1.2 m | ~2 m/s | S | **99.3%** (500 ep, 0 crashes) | **SOLVED** — matches tuned scripted on success, faster + safer |
-| E6 | **PPO vs DreamerV3** | Oct 2026 | primitive_drone ~45 cm | state-only | 1.2 m | ~2 m/s | S vs PPO-MLP | Dreamer 99% / PPO 3–10% (3 seeds, 2M steps) | PPO far less sample-efficient on this task; Dreamer wins decisively |
+| E6 | **PPO vs DreamerV3** | Oct 2026 | primitive_drone ~45 cm | state-only | 1.2 m | ~2 m/s | S vs PPO-MLP | Dreamer 99% / PPO 3–10% (3 seeds, 2M steps) | six explanations for the gap tested and all refuted |
+| E7 | PPO with its own tuning | Nov 2026 | primitive_drone ~45 cm | state-only | 1.2 m | ~2 m/s | PPO-MLP | **26.3% ±11.5%** (3 seeds; best run 38%) | needs a hand-written pursuit term to reach 1/4 of Dreamer, and is unstable (2–38%) |
 
 **Arc of best success:** 2% (original cf2x vision task) → 70% (curriculum) → *(reframe: loiter vs
 pursuit)* → 77% → 94% → 97% → **99.3%** (realistic redesign).
+
+**PPO arc (E6→E7), same task:** 3–10% (identical reward) → 13–15% (closing-speed term) → 20%
+(catch-radius curriculum) → **26.3% ±11.5%** (steep proximity potential). Still a quarter of
+DreamerV3, and with a variance band wider than its own mean.
 
 ---
 
@@ -465,6 +470,80 @@ configs/target/chase_pursuit_big.yaml --eval-config-path configs/target/chase_pu
 `steps_to_reach_90pct.csv`). Code (tracked): `scripts/train_ppo.py`,
 `scripts/backfill_dreamer_artifacts.py`, `scripts/eval.py`, `scripts/ppo_vs_dreamer/{artifact_io,
 eval_common}.py`, `scripts/analysis/ppo_vs_dreamer_analysis.py`.
+
+---
+
+## E7 — Making PPO work (PPO-tuned reward — **separately labelled**)
+
+**Question.** E6 established that PPO reaches 3–10% where DreamerV3 reaches 99%, and killed six
+explanations for the gap. Separate question, asked by the human: **can PPO be made to produce a
+presentable number at all**, if it is allowed its own tuning — the way the reward in E1–E5 was
+iterated for DreamerV3?
+
+**This entry is NOT comparable to E6's headline.** Rungs that change the task or the reward are
+marked as such. Every run is still scored by the shared harness on the **real** v3 task
+(`target_reach_distance: 1.2`, catch radius unchanged), and the reward wrappers are applied to the
+**training env only**, so `eval.csv` keeps measuring the true task throughout. The E6 fair
+comparison is untouched.
+
+**Setup.** Cumulative stack, 1,000,000 env_steps per run unless noted, local CPU, campaign
+`experiments/campaigns/2026-11-ppo-vs-dreamer` rungs `FIX` / `FIX-REWARD`.
+
+| step | what it adds | task | best capture | min_dist | crash |
+|---|---|---|---|---|---|
+| — | **E6 baseline, 3 seeds × 2M** | unchanged | 6 / 8 / 10% | 10–22 m | 0.01–0.13 |
+| 1 | VecNormalize (obs + reward) | **unchanged** | 1% | 31 m | **0.97** |
+| 2 | + action repeat 4 (2 seeds) | **unchanged** | 0% | 16–24 m | **0.00–0.07** |
+| 3 | + near spawn (15 m vs 55 m) | changed | 1% | 25 m | 0.09 |
+| 4 | + **closing-speed** reward `coef·dot(v, û)` (2 seeds) | changed | 13–15% | **4.6–6.3 m** | 0.00–0.06 |
+| 5 | step 4 at 3M steps (2 seeds) | changed | 9–13% | 3.5–8.2 m | 0.00–0.15 |
+| 6 | + catch radius 3 m in training | changed | 20% | 10.7 m | 0.16 |
+| 7 | + **proximity potential**, `exp`, coef 200 scale 1 (3 seeds) | changed | **26 / 38 / 15%** | 5.1–8.8 m | 0.04–0.14 |
+| 7b | same, `log` form, coef 25 scale 0.5 | changed | **26%** | 5.2 m | 0.05 |
+
+**Result.**
+
+- **Headline: 26.3% ± 11.5%** over 3 seeds (26 / 38 / 15). The single best run reached **38%**,
+  exceeding the 30% target the human set — but the campaign spec precommits to *mean over seeds,
+  never the single best*, and a 15–38% spread at identical settings is exactly why.
+- **Only directly rewarding the steering law moved capture at all.** Steps 1–3 (standard
+  hyperparameter hygiene) cured the *crashes* — VecNormalize alone crashed 97% of episodes,
+  adding action repeat drove that to 0–7% — while leaving capture at 0–1%. The jump came at
+  step 4: `min_distance` 30 m → 4.6 m, PPO pursuing for the first time in the campaign.
+- **The terminal-gradient fix was the second lever.** The env's `reward_shaping` is *linear* in
+  distance, so 5 m → 1.2 m pays the same as 50 m → 46.2 m and the final metres carry no gradient —
+  which is where steps 4–6 all stalled. Adding a potential whose gradient is steep at contact took
+  the best recipe from 20% to 26–38%.
+- **Shape of the potential matters more than its reach.** Within the exp family, `scale=1` beat
+  `scale=3` at both coefficients, and `coef=200` beat `coef=50`. A **Gaussian kernel was rejected
+  without running it**: its derivative `−(d/σ²)exp(·)` *vanishes* at `d=0`, peaking at `d=σ` and
+  leaving the final metres flat — the opposite of what the stall needs. Everything is
+  potential-based (`r += γΦ(s′) − Φ(s)`) deliberately: a flat proximity bonus is farmable (at the
+  largest safe weight, hovering at 1.3 m for 2500 steps earns 328 > the 300 catch reward), while a
+  potential telescopes and provably preserves the optimal policy (Ng et al., 1999).
+- **Budget is not a lever here.** Step 5 tripled steps to 3M and did *worse* (9–13% vs 13–15%).
+  Worse, a 3M rerun of the step-7 recipe at the *same seed and config* sat at **5%** where the 1M
+  version reached 26% — `total_steps` changes nothing in SB3 PPO's optimisation, so this is pure
+  run-to-run divergence from `SubprocVecEnv` + PyBullet nondeterminism.
+
+**Verdict.** PPO can be brought from 3–10% to **~26% (best run 38%)**, but only by handing it, as
+an explicit reward term, the pursuit law DreamerV3 derives for itself — and the result is
+**unreliable**: the same recipe spans 2%–38% across runs that differ only by scheduling
+nondeterminism. That instability is itself the finding. The honest summary of E6+E7 together is
+not "model-based scores higher" but **"a world model substitutes for hand-designed reward, and
+delivers a stable policy where the hand-designed one oscillates"**: DreamerV3 reaches 99% on the
+unmodified reward with 0% crashes, reproducibly; PPO needs a bespoke shaping term, a spawn
+curriculum and a catch-radius curriculum to reach a quarter of that, with a variance band wider
+than its own mean.
+
+**Open.** `log` vs `exp` potential is unresolved — the log form ties the exp best at 26% on a
+single seed (two more running). SAC remains the single most valuable untested comparison, and is
+now *more* motivated: instability and oscillation are exactly what off-policy replay plus entropy
+regularisation address.
+
+**Artifacts.** `results/ppo_vs_dreamer/{ppo_fix,ppo_prox,ppo_log}/` (gitignored); runs registered
+in `experiments/campaigns/2026-11-ppo-vs-dreamer/runs.jsonl` with the journal alongside. Reward
+wrappers and flags in `scripts/train_ppo.py`; configs `chase_pursuit_big_{nearspawn,ns_r3,ppo_cur}.yaml`.
 
 ---
 
