@@ -595,10 +595,12 @@ Per-seed `rep1`: **85% / 62% / 71%**.
 
 **Result.**
 
-- **Capacity is refuted, and refuted in the wrong direction.** 512-wide and 1024-wide nets both
-  scored *worse* than the 256-wide baseline (9% vs ~22%). PPO was never parameter-starved; the
-  human's leading hypothesis was wrong, but asking it was what forced the sweep that found the
-  real cause.
+- **Capacity looked refuted, and refuted in the wrong direction** — 512-wide and 1024-wide nets
+  both scored *worse* than the 256-wide baseline (9% vs ~22%). **This claim does not stand as
+  written, and the error is the same one as above:** `net512`/`net1024` were trained at
+  `action_repeat=4`, i.e. inside the very blocker this entry identifies, so they measure capacity
+  *in the blocked regime* only. Re-tested properly in E9 at `action_repeat=1`. Asking the question
+  was still what forced the sweep that found the real cause.
 - **The real cause was my own `action_repeat=4`.** Capture is monotone in decision rate —
   **repeat 4 → 14–28%, repeat 2 → 11–18%, repeat 1 → 72.7%**. At 30 Hz, holding one command for
   4 steps is 133 ms of open loop; at ~3 m/s that is **~40 cm of travel per decision against a
@@ -644,6 +646,53 @@ was a better prior than my six refutations.
 (gitignored). Cross-seed aggregation (FINAL vs BEST, never single-best):
 `scripts/analysis/cap_summary.py`. Launchers under
 `results/ppo_vs_dreamer/orchestration/launch_rep1{,_long}.sh`.
+
+---
+
+## E9 — Parameter-matched PPO vs DreamerV3-S (in progress)
+
+**Question.** Asked by the human: compare the two at **one-to-one model size** — same parameter
+count, same rough memory footprint — so that capacity is held fixed rather than argued about. This
+also repairs E8, whose capacity arms were (like everything else in E7's cumulative stack) run at
+`action_repeat=4` and therefore measured capacity only inside the blocked regime.
+
+**What "same size" actually means here.** Parameter counts read directly from the solved
+checkpoint (`resume_ckpts/best_332k_994pct.ckpt`), not from the config:
+
+| DreamerV3-S module | params | share |
+|---|---|---|
+| `world_model` (RSSM + encoder + decoder + reward/continue heads) | 7,505,167 | 77% |
+| `actor` | 1,053,702 | 11% |
+| `critic` | 1,181,439 | 12% |
+| `target_critic` (EMA copy, not independently trained) | 1,181,439 | — |
+| **all trainable** | **9,740,308** | |
+| **"the policy" = actor + critic** | **2,235,141** | |
+
+(Supersedes the "4.4M params" figure quoted in E6/E8 — that was wrong; it is 9.7M trainable.)
+
+So "equal size" splits into two non-equivalent matchings, and they test different claims:
+
+| arm | matched to | PPO `net_arch` | PPO params | error |
+|---|---|---|---|---|
+| `match_pol` | Dreamer's actor+critic (2,235,141) | `1024,1024` | 2,136,071 | −4% |
+| `match_tot` | all Dreamer trainable (9,740,308) | `2208,2208` | 9,834,439 | +1% |
+
+`match_pol` is the *fair* reading: equal complexity in the thing that chooses actions. Dreamer's
+other 77% is the world model, which **is the method under test** — counting it as "capacity" and
+compensating PPO for it assumes the answer. `match_tot` is the *footprint* reading the human asked
+for, and it is deliberately generous: it hands PPO a policy **4× larger than Dreamer's own
+actor+critic**. Both are reported; neither is "the" matched number on its own.
+
+Everything else is the `cap/rep1` winner, unchanged: `action_repeat=1`, VecNormalize,
+closing-speed 1.0, proximity potential exp coef 200 scale 1.0, batch 512, 4 envs, `n_steps=4096`,
+train on `nearspawn`, eval on unmodified `chase_pursuit_big_v3`. 1.5M env_steps. Each run records
+its own `num_params` into `run_info.json`, so the matching is auditable rather than asserted.
+
+**Status.** Running. Baseline for comparison is `cap/rep1` at `net_arch 256,256` = 140,807 params,
+**74.7%** over 3 seeds (85 / 77 / 62).
+
+**Artifacts.** `results/ppo_vs_dreamer/cap/{match_pol,match_tot}/`; launcher
+`results/ppo_vs_dreamer/orchestration/launch_match.sh` (carries the full derivation in comments).
 
 ---
 
