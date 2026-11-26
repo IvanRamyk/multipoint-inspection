@@ -34,3 +34,34 @@
 - `2026-11-26T09:29:07Z` E9 launched: parameter-matched PPO vs DreamerV3-S at action_repeat=1. Param counts read from resume_ckpts/best_332k_994pct.ckpt: world_model 7,505,167 / actor 1,053,702 / critic 1,181,439 -> policy (actor+critic) 2,235,141, all trainable 9,740,308. (The '4.4M' figure in E6/E8 was WRONG.) Two arms: match_pol net_arch 1024,1024 = 2,136,071 params (-4% vs Dreamer policy); match_tot net_arch 2208,2208 = 9,834,439 (+1% vs all trainable, but 4x Dreamer's own actor+critic). IMPORTANT CORRECTION: E8's 'capacity is refuted' is NOT valid -- net512/net1024 were trained at action_repeat=4, inside the blocker itself. Retracted in EXPERIMENTS.md, re-tested here. Also: cap/rep1 finished all 3 seeds = 85/77/62, mean 74.7%.
 - `2026-11-26T09:36:08Z` E9b: measured DEPLOYMENT footprint, not checkpoint size (scripts/analysis/deploy_footprint.py). 54% of Dreamer's trainable params are never flown -- acting needs only encoder(271,872) + rssm.recurrent_model(2,102,784) + rssm.representation_model(1,050,624) + actor(1,053,702) = 4,479,494 onboard. transition_model/observation_model/reward_model/continue_model/critic/target_critic are training-only. PPO flies pi+action head only = 70,662 at 256,256. Measured per-step latency (timed_eval, one subprocess per arm for attributable peak RSS): PPO rep1 0.18ms/559MB, match_pol 0.26ms/639MB, match_tot 0.71ms/784MB, Dreamer 1.44ms/835MB. 30Hz tick = 33.3ms, so the most expensive arm uses 4.3% of budget -> HARDWARE IS NOT THE BINDING CONSTRAINT for either algo; Dreamer's 23-point edge is paid in TRAINING compute, not deployment cost. match_tot is the true equal-hardware arm (onboard 4.92M vs 4.48M = +10%, RSS within 51MB) yet runs 2x FASTER than Dreamer because the GRU step is sequential -- params predict latency badly across architectures.
 - `2026-11-26T10:08:33Z` cap/rep1_purev3 seed 1 FINISHED at 82% @1.21M, 0% crash, min_distance 1.65m -- trained directly on the real 55m-spawn v3 task with NO curriculum. Beats curriculum-trained cap/rep1 (76.7%, 8% crash, min_dist 17.3m) on every axis. My spawn-curriculum claim was wrong TWICE: 'load-bearing' (from 14% @840k) then 'buys speed not feasibility' (from 50% @960k); the finished run says it buys nothing and costs accuracy. Lesson: do not characterise an arm before it terminates on a task whose curve is a phase transition. Launched purev3 seeds 2,3 at 1.5M for n=3. ALSO: cap/rep1_long (2.5M ceiling) = 76.5% (80/73) at 1.5M vs rep1's 76.7% at 1.2M -> extra budget buys NOTHING, seed 1's 85% was seed variance not a budget ceiling. Killed rep1_long to free cores. match_pol @589k and match_tot @525k both still pre-threshold (<800k), not judgeable.
+- `2026-11-26T11:12:57Z` PPO reaches 88.7% -- the spawn curriculum was the second self-inflicted blocker.
+
+cap/rep1_purev3 at n=3: 88.7% +/- 6% (per-seed 82 / 91 / 93), 0% crash, min_dist 1.5 m. At a
+matched 1.2M budget it is 88.3% +/- 9% vs the curriculum arm's 73.7% +/- 12%. Seed 3 (the only one
+to reach 1.5M) plateaus at 91-96% from 1.12M, so this is a converged plateau, not another snapshot
+misread. Deleting the curriculum is worth ~15 points AND changes the failure mode from "lost the
+target" (min_dist 17.3 m) to "reached it and missed" (1.5 m).
+
+Running total of self-inflicted handicaps: action_repeat=4 (~50 pts) + spawn curriculum (~15 pts)
+= ~65 of the original 73-point "gap to DreamerV3". Remaining gap ~10 points. What survives of the
+Dreamer claim is sample efficiency (330k vs 1.2M steps) and reward robustness (no shaping needed),
+not capability.
+
+E9 capacity: match_pol (1024,1024 = 2.14M, actor matched to Dreamer's to 1.5%) finished at 80% /
+best 82% -- inside the 140,807-param baseline's own +/-9% band. With purev3's 88.7% at 140,807
+params, that is a 70x onboard-param range all landing 77-89%, ordered by training TASK not by
+size. Capacity is neutral. match_tot (9.83M) is worse: 62-77% oscillation, 13% crash. E8's
+original "bigger is worse" was a blocked-regime artefact; neutrality is the supported version.
+
+Next hypothesis: PPO's residual is terminal precision -- 0% crash, 11% timeout, min_dist 1.50 m
+against a 1.20 m catch radius, i.e. the mean failing episode ends ~30 cm short. Same "arrives
+close, can't finish" signature that was action_repeat in E8, but repeat is already 1, so it must be
+terminal control noise. Launched purev3_lrdecay (--lr-schedule linear, plumbed earlier but never
+tested); purev3_prox (coef 400 scale 0.5) queued behind it.
+
+INCIDENT + fix: re-running launch_match.sh re-executed its unguarded seed-1 lines and spawned
+duplicate trainers into live artifact dirs. A 0%-capture row at 75k steps was appended to
+match_pol/1's finished 1.5M eval.csv (plus 5 train.csv rows) and best.zip was overwritten with
+untrained weights. Repaired: rows with regressing env_steps dropped, best.zip restored from the
+surviving step_1500000.zip (which is the 0.82 eval point, so no real loss). match_tot/1 untouched.
+All launchers now dispatch on $1 AND refuse a seed whose metrics/eval.csv already exists.

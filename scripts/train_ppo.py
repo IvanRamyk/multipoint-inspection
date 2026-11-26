@@ -289,6 +289,10 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument("--device", default="cpu")
     p.add_argument("--out-root", default="results/ppo_vs_dreamer/runs")
     p.add_argument("--vecenv", choices=["subproc", "dummy"], default="subproc")
+    p.add_argument("--overwrite", action="store_true",
+                   help="start even if this (out_root, seed) already has metrics/eval.csv. "
+                        "Off by default: the metric CSVs are append-only, so two trainers "
+                        "sharing a run directory silently corrupt each other's curves.")
     return p.parse_args(argv)
 
 
@@ -475,6 +479,24 @@ def build_sb3_callback(artifact_cb: ArtifactCallback):
 def main() -> None:
     args = parse_args(sys.argv[1:])
     paths = RunPaths(algo="ppo", seed=args.seed, root=Path(args.out_root))
+
+    # Refuse to write into a run directory that already has metrics, unless
+    # told to. The metric CSVs are APPEND-ONLY and `best.zip` is overwritten in
+    # place, so a second trainer on the same (out_root, seed) corrupts the first
+    # one silently and plausibly: a fresh 0%-capture row lands at the end of a
+    # converged curve (looking like a collapse) and `best.zip` becomes untrained
+    # weights (looking like a bad arm). This actually happened -- a launcher was
+    # re-run to add a seed and re-executed its earlier launch lines, clobbering a
+    # finished 1.5M run. Guarding every caller is the fragile fix; refusing here
+    # is the one that cannot be forgotten.
+    existing = paths.run_dir / "metrics" / "eval.csv"
+    if existing.exists() and not args.overwrite:
+        sys.exit(
+            f"[train_ppo] REFUSING to start: {existing} already exists.\n"
+            f"  Another run (possibly still live) owns {paths.run_dir}.\n"
+            f"  Check with: pgrep -af 'train_ppo.py.*--seed {args.seed}'\n"
+            f"  Use a different --seed/--out-root, or pass --overwrite to discard it."
+        )
     paths.make_dirs()
 
     env_config = EnvConfig.from_yaml(args.config_path)

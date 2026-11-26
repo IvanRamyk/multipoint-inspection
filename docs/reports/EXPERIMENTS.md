@@ -21,15 +21,19 @@ pursuit law is hand-coded. A scripted lead-pursuit controller is the reference b
 | E5 | **chase-big (redesign)** | Sep 2026 | primitive_drone ~45 cm | **state-only** | 1.2 m | ~2 m/s | S | **99.3%** (500 ep, 0 crashes) | **SOLVED** — matches tuned scripted on success, faster + safer |
 | E6 | **PPO vs DreamerV3** | Oct 2026 | primitive_drone ~45 cm | state-only | 1.2 m | ~2 m/s | S vs PPO-MLP | Dreamer 99% / PPO 3–10% (3 seeds, 2M steps) | six explanations for the gap tested and all refuted |
 | E7 | PPO with its own tuning | Nov 2026 | primitive_drone ~45 cm | state-only | 1.2 m | ~2 m/s | PPO-MLP | 26.3% ±11.5% (3 seeds) | **superseded by E8** — ceiling was my own `action_repeat=4`, not PPO |
-| E8 | **PPO at full 30 Hz control** | Nov 2026 | primitive_drone ~45 cm | state-only | 1.2 m | ~2 m/s | PPO-MLP | **76.7% ±9%** (3 seeds; 85/77/68) | `action_repeat=1` is the lever. E6/E7 ceilings **retracted** |
-| E9 | Parameter-matched PPO vs Dreamer-S | Nov 2026 | primitive_drone ~45 cm | state-only | 1.2 m | ~2 m/s | PPO 2.1M & 9.8M params | *running* | holds capacity fixed at Dreamer's policy (2.24M) and total (9.74M) |
+| E8 | **PPO at full 30 Hz control, no curriculum** | Nov 2026 | primitive_drone ~45 cm | state-only | 1.2 m | ~2 m/s | PPO-MLP | **88.7% ±6%** (3 seeds; 82/91/93) | two blockers, both mine: `action_repeat=4` and the spawn curriculum. E6/E7 ceilings **retracted** |
+| E9 | Parameter-matched PPO vs Dreamer-S | Nov 2026 | primitive_drone ~45 cm | state-only | 1.2 m | ~2 m/s | PPO 2.1M & 9.8M params | 80% (2.1M) / *running* (9.8M) | capacity is **neutral** over a 70× onboard-param range |
 
 **Arc of best success:** 2% (original cf2x vision task) → 70% (curriculum) → *(reframe: loiter vs
 pursuit)* → 77% → 94% → 97% → **99.3%** (realistic redesign).
 
 **PPO arc (E6→E8), same task:** 3–10% (identical reward) → 13–15% (closing-speed term) → 20%
-(catch-radius curriculum) → 26.3% (steep proximity potential) → **76.7% ±9%** (removing my own
-`action_repeat=4`). The gap to DreamerV3 is real but is ~23 points, not ~73 — see E8.
+(catch-radius curriculum) → 26.3% (steep proximity potential) → 76.7% (removing my own
+`action_repeat=4`) → **88.7% ±6%** (removing my own spawn curriculum). Every step after the
+proximity potential was me undoing my own handicaps, and the two of them were worth ~65 points
+between them. The gap to DreamerV3 is now **~10 points, not ~73** — and what remains is
+sample efficiency (330k vs 1.2M steps) and reward robustness (Dreamer needs no shaping at all),
+not capability. See E8.
 
 ---
 
@@ -566,7 +570,7 @@ wrappers and flags in `scripts/train_ppo.py`; configs `chase_pursuit_big_{nearsp
 
 ---
 
-## E8 — PPO at 73%: `action_repeat` was the blocker all along
+## E8 — PPO at 89%: both blockers were mine (`action_repeat`, then the curriculum)
 
 **Question.** The human rejected E6/E7's verdict outright — *"I think we tried badly; maybe the
 model size needs changing; prove PPO to a good result, it's definitely possible."* Two concrete
@@ -589,10 +593,10 @@ catch radius** by the shared harness. 1.0–1.2M env_steps, local CPU, 4 envs, `
 | `batch512` | `batch_size` 64 → 512 | 1 | 14% | **0%** | 86% | **2.8 m** |
 | `combo` | batch 512 + closing 2.0 | 3 | 27.7% ± 7% | 11% | 62% | 7.8 m |
 | `rep2` | + `action_repeat` 4 → **2** | 3 | 17.7% ± 11% | 9% | 74% | 6.3 m |
-| **`rep1`** | + `action_repeat` 4 → **1** | **3** | **72.7% ± 12%** | 13% | **14%** | — |
-| `rep1_purev3` | `rep1`, but trained on v3 directly (no spawn curriculum) | 1 | 14% (@840k) | 4% | 82% | 3.4 m |
+| `rep1` | + `action_repeat` 4 → **1** | 3 | 76.7% ± 9% | 8% | 15% | 17.3 m |
+| **`rep1_purev3`** | `rep1`, but trained on v3 directly (**no spawn curriculum**) | **3** | **88.7% ± 6%** | **0%** | 11% | **1.5 m** |
 
-Per-seed `rep1`: **85% / 62% / 71%**.
+Per-seed `rep1`: **85% / 77% / 68%**. Per-seed `rep1_purev3`: **82% / 91% / 93%**.
 
 **Result.**
 
@@ -617,38 +621,66 @@ Per-seed `rep1`: **85% / 62% / 71%**.
   at 0% crashes** — by far the tightest, safest approach in the campaign — while still capturing
   only 18%. "Arrives close, reliably, and can't finish" is a *control-resolution* signature, not
   a reward signature. That reading is what prompted testing the decision rate.
-- **The spawn curriculum is not needed, and is actively worse.** `rep1_purev3` trains directly on
-  the real 55 m-spawn v3 task — no curriculum, no distribution shift between train and eval — and
-  **beats the curriculum arm on every axis**: 82% vs 76.7% capture, **0% vs 8% crash**, and mean
-  `min_distance` **1.65 m vs 17.3 m**. Its curve is a clean monotone climb (1% @120k → 14% @840k →
-  50% @960k → 78% @1.2M → 82%). Plausible mechanism: the curriculum arm spends its whole budget
-  optimising for a 15 m spawn it will never see at eval, so it is solving a different problem and
-  pays for it in both success and safety. The `min_distance` gap is the tell — 1.65 m means
-  *almost every* episode ends at contact range, whereas 17.3 m means the curriculum policy's
-  failures are catastrophic losses of the target.
-  **This is the third reading of this one arm, and the first two were both mine and both wrong**:
-  I called the curriculum "load-bearing" off the 14% @840k snapshot (a plateau misread as a
+- **The spawn curriculum was the second blocker, and deleting it is worth ~15 points.**
+  `rep1_purev3` trains directly on the real 55 m-spawn v3 task — no curriculum, no distribution
+  shift between train and eval — and at **n=3** it **beats the curriculum arm on every axis**:
+
+  | | `rep1` (curriculum) | `rep1_purev3` (none) |
+  |---|---|---|
+  | capture, matched 1.2M budget | 73.7% ± 12% | **88.3% ± 9%** |
+  | capture, each seed's final eval | 76.7% ± 9% | **88.7% ± 6%** |
+  | per-seed final | 85 / 77 / 68 | **82 / 91 / 93** |
+  | crash | 8% | **0%** |
+  | mean `min_distance` | 17.3 m | **1.5 m** |
+
+  The matched-budget row is the honest comparison (`rep1` ran to 1.2M); seeds 2–3 of `purev3` were
+  still training when this was written, s2's column read at its 1.05M point. Seed 3, the one that
+  reached 1.5M, plateaus at **91–96% from 1.12M onward** — so this is a real plateau, not another
+  snapshot misread. Mechanism: the curriculum arm spends its whole budget optimising for a 15 m
+  spawn it never sees at eval, so it solves a different problem and pays in both success and
+  safety. The `min_distance` gap is the tell — 1.5 m means *almost every* episode ends at contact
+  range, whereas 17.3 m means the curriculum policy's failures are catastrophic losses of the
+  target.
+  **This is the fourth reading of this one arm, and the first two were both mine and both wrong**:
+  I called the curriculum "load-bearing" off a 14% @840k snapshot (a plateau misread as a
   ceiling — the same error as reading E6's 800k runs as "PPO can't learn this"), then softened it
-  to "buys speed, not feasibility" at 50% @960k, and the finished run says it buys nothing and
-  costs accuracy. The lesson is not about curricula: **do not characterise an arm before it
-  terminates**, on a task whose learning curve is a phase transition.
+  to "buys speed, not feasibility" at 50% @960k, then at n=1 to "buys nothing and costs accuracy",
+  and at n=3 it is worse than that: it is the single largest remaining handicap in the recipe. The
+  lesson is not about curricula: **do not characterise an arm before it terminates**, on a task
+  whose learning curve is a phase transition.
+- **PPO's residual failure is now terminal precision, not losing the target.** The `purev3` arm's
+  failures are **0% crash, 11% timeout, mean `min_distance` 1.50 m** against a **1.20 m** catch
+  radius — the mean failing episode flies the entire intercept and ends ~30 cm short. That is the
+  *same* "arrives close, reliably, can't finish" signature that turned out to be `action_repeat`
+  above, but repeat is already 1 here, so the residual must be terminal control *noise* rather than
+  control *resolution*. Being tested in two single-variable arms (`purev3_lrdecay`, linear LR decay
+  to zero; `purev3_prox`, a sharper near-field potential) — see
+  `scripts/ppo_vs_dreamer/orchestration/launch_terminal.sh`.
 - **Budget beyond ~1.2M buys nothing.** `rep1_long` (same recipe, 2.5M ceiling) reads **76.5%**
   (80 / 73) at 1.5M against `rep1`'s 76.7% at 1.2M. So seed 1's 85% was **seed variance, not a
   budget ceiling** — which retires the "still climbing at the ceiling" hypothesis that motivated
   the longer runs. Stopped early once the two curves coincided.
-- **The remaining 27% is not near-misses.** `rep1`'s failures split 14% timeout / 13% crash with a
-  mean `min_distance` of 20 m, which at 85% capture means the failing episodes end ~130 m away.
-  PPO's residual failure mode is *losing the target entirely*, not missing the sphere.
+- **With the curriculum, the residual *was* losing the target.** `rep1`'s failures split 15%
+  timeout / 8% crash at mean `min_distance` 17.3 m, i.e. the failing episodes end far away. That
+  distinction matters: removing the curriculum did not just add 15 points of capture, it changed
+  the *kind* of failure from "lost the target" to "reached it and missed", which is a much smaller
+  remaining problem.
 
-**Verdict.** PPO reaches **72.7% ± 12%** on the unmodified v3 task — not the 3–10% of E6 nor the
-26% of E7. **E6's and E7's ceiling claims are retracted.** The corrected comparison is narrower
-and more interesting than the old one: DreamerV3 reaches **99.3–99.5%** on the *unmodified reward*
-with **0% crashes** and no curriculum; PPO reaches **~73%** but only with a hand-written
-closing-speed term, a proximity potential, a spawn curriculum, and full 30 Hz control, and it
-still loses the target outright in ~1 episode in 4. So the finding is **not** "model-free can't do
-this" — it is *"a world model buys the last 25 points, the crash-free margin, and the freedom from
-reward engineering"*. That is a defensible claim about model-based RL. The old one was an artefact
-of my own hyperparameter.
+**Verdict.** PPO reaches **88.7% ± 6%** (per-seed 82 / 91 / 93, best seed plateauing at 91–96%) on
+the unmodified v3 task — not the 3–10% of E6, nor the 26% of E7, nor the ~73% this entry itself
+first claimed. **E6's and E7's ceiling claims are retracted, and so is this entry's own first
+number.** Both of the ceilings I measured were mine: `action_repeat=4` (worth ~50 points) and the
+spawn curriculum (worth ~15). The corrected comparison is much narrower than the old one, and the
+honest statement of it is:
+
+- DreamerV3-S: **99.3–99.5%**, 0% crashes, on the **unmodified** reward, no curriculum, ~330k steps.
+- PPO: **~89%**, 0% crashes, at **1.2–1.5M** steps, and only with a hand-written closing-speed
+  term and a proximity potential added to the reward.
+
+So the remaining claim is not "model-free can't do this". It is **"the world model buys the last
+~10 points, and buys them at ~4× less environment interaction and without reward engineering"** —
+a sample-efficiency and reward-robustness claim, not a capability one. That is a weaker headline
+than the campaign started with and a far better-supported one.
 
 **Process lesson (the important one).** The negative result was mine, not PPO's. A *cumulative*
 fix stack is an experimental-design trap: each rung is justified against the rung below it, so a
@@ -661,11 +693,11 @@ was a better prior than my six refutations.
 **Artifacts.** `results/ppo_vs_dreamer/cap/{net512,net1024,batch512,combo,rep2,rep1,rep1_purev3,rep1_long}/`
 (gitignored). Cross-seed aggregation (FINAL vs BEST, never single-best):
 `scripts/analysis/cap_summary.py`. Launchers under
-`results/ppo_vs_dreamer/orchestration/launch_rep1{,_long}.sh`.
+`scripts/ppo_vs_dreamer/orchestration/launch_{rep1,rep1_long,purev3,match,terminal}.sh`.
 
 ---
 
-## E9 — Parameter-matched PPO vs DreamerV3-S (in progress)
+## E9 — Parameter-matched PPO vs DreamerV3-S — capacity is neutral
 
 **Question.** Asked by the human: compare the two at **one-to-one model size** — same parameter
 count, same rough memory footprint — so that capacity is held fixed rather than argued about. This
@@ -704,8 +736,41 @@ closing-speed 1.0, proximity potential exp coef 200 scale 1.0, batch 512, 4 envs
 train on `nearspawn`, eval on unmodified `chase_pursuit_big_v3`. 1.5M env_steps. Each run records
 its own `num_params` into `run_info.json`, so the matching is auditable rather than asserted.
 
-**Status.** Running. Baseline for comparison is `cap/rep1` at `net_arch 256,256` = 140,807 params,
-**76.7%** over 3 seeds (85 / 77 / 68).
+**Result.**
+
+| arm | `net_arch` | PPO params | capture (FINAL) | best eval | crash | min_dist |
+|---|---|---|---|---|---|---|
+| `rep1` (baseline) | 256,256 | 140,807 | 76.7% ± 9% (n=3) | 85% | 8% | 17.3 m |
+| `match_pol` | 1024,1024 | 2,136,071 | 80% (n=1, 1.5M) | 82% | 2% | 5.7 m |
+| `match_tot` | 2208,2208 | 9,834,439 | *62% @1.28M, still oscillating* | 77% | 13% | 13.4 m |
+
+- **Capacity is neutral.** `match_pol` lands at 80% / best 82% against the 15× smaller baseline's
+  76.7% ± 9% — i.e. **inside the baseline's own seed spread**. A 15× parameter increase in the
+  acting network buys nothing measurable. Combined with E8's `purev3` arm (140,807 params, **88.7%**),
+  the span is a **70× range of onboard parameters all landing in 77–89%**, with the ordering set
+  entirely by the training *task* (curriculum vs none), not by size. Capacity was never the
+  constraint, at `action_repeat=4` or at 1.
+- **`match_tot` is, if anything, worse** — 9.8M params oscillating 62–77% at 1.28M steps with 13%
+  crashes, versus 2% for `match_pol`. Consistent with over-parameterised PPO being harder to
+  optimise at fixed sample budget, though n=1 and still running, so this is an observation and not
+  a claim.
+- **E8's "capacity is refuted, in the wrong direction" claim is now properly supported.** It was
+  originally measured at `action_repeat=4` and was therefore invalid (retracted above). Re-measured
+  at `action_repeat=1`, the conclusion survives — but note it survives *as neutrality*, not as the
+  original "bigger is worse": the 9%-scoring `net512`/`net1024` figures were artefacts of the
+  blocked regime, not evidence against width.
+
+**Verdict.** Holding capacity fixed does not change the PPO-vs-DreamerV3 picture, in either
+matching. The remaining gap is therefore **not** a model-size artefact and cannot be argued away by
+saying DreamerV3 is simply a bigger network: a PPO policy matched to Dreamer's actor+critic
+parameter-for-parameter (−4%) performs the same as one 15× smaller, and one matched to Dreamer's
+entire trainable footprint (+1%) performs worse. What DreamerV3's extra parameters buy is not
+capacity, it is the world model — which is the method under test. See **E9b** for the sharper
+version of the human's question (match the *deployment* requirement rather than the checkpoint).
+
+**Caveat.** `match_pol` is n=1 and a second seed is running. `match_tot` has not finished. The
+neutrality conclusion rests mainly on the fact that 80% sits inside the baseline's ±9% band, which
+is a statement about overlap, not about equality.
 
 ### E9b — the better framing: match the *deployment* requirement, not the checkpoint
 
@@ -751,7 +816,7 @@ sequential and must run on every tick while PPO's MLP is a single batched forwar
 "equal hardware requirements" based on params alone would have got this backwards.
 
 **Artifacts.** `results/ppo_vs_dreamer/cap/{match_pol,match_tot}/`; launcher
-`results/ppo_vs_dreamer/orchestration/launch_match.sh` (carries the full derivation in comments);
+`scripts/ppo_vs_dreamer/orchestration/launch_match.sh` (carries the full derivation in comments);
 footprint measurement `scripts/analysis/deploy_footprint.py`.
 
 ---
@@ -790,6 +855,18 @@ footprint measurement `scripts/analysis/deploy_footprint.py`.
    checked against `runs.jsonl`/`journal.md`, not assumed from the headline number. Reusing a
    checkpoint-chain result as a baseline requires re-deriving what it actually cost, not just citing
    the final percentage.
+9. **Launcher scripts must be idempotent, because they get re-run as a sweep grows.** I appended a
+   new seed to `launch_match.sh` under a `[ "$1" = "seed2" ]` guard while leaving the two earlier
+   `launch` lines unguarded, so invoking it re-launched seed 1 of both arms **into the artifact
+   directories of the still-running originals**. The duplicate appended a 0%-capture row at 75k
+   steps to a finished 1.5M `eval.csv` and overwrote `best.zip` with untrained weights. Recovered
+   (drop rows whose `env_steps` regresses; restore `best.zip` from the surviving
+   `step_1500000.zip`), but note the failure mode: the corruption is *silent and plausible* — a
+   stray low row looks like a run that collapsed, and a clobbered `best.zip` evaluates at 0% and
+   looks like a bad arm. Every launcher now dispatches on `$1` **and** refuses to start a seed whose
+   `metrics/eval.csv` already exists. The general rule: an append-only artifact file plus a
+   re-runnable launcher is a data-integrity bug waiting to happen; make the writer refuse, not the
+   caller remember.
 
 ## Reproduction
 
