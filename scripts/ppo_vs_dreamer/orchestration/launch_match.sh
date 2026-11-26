@@ -66,7 +66,45 @@ case "${1:-}" in
   seed2)
     launch match_pol 1024,1024 2
     ;;
+
+  # DECONFOUNDING WAVE (added after E10). match_pol landed at 78.5% +/- 2%
+  # (s1 80%, s2 77%) against the 140,807-param net's 97%, and E9 read that as
+  # "capacity is neutral-to-harmful". But both match arms finished with a 20%
+  # CRASH rate, and E10 showed that late-training give-back is what a constant
+  # LR does on this task -- prox decayed 97% -> 79% from the same cause. So E9's
+  # capacity verdict is confounded: "the big net is worse" may be "the big net
+  # destabilises more under a constant LR", which is a statement about the
+  # optimiser, not about capacity.
+  #
+  # This wave changes TWO things relative to the arms above, both deliberately,
+  # so that only `net_arch` separates it from the 100% arm (purev3_lrdecay):
+  #   * --lr-schedule linear   (the E10 fix)
+  #   * --config-path chase_pursuit_big_v3.yaml, not _nearspawn -- the match
+  #     arms above trained on the spawn curriculum, which E8 showed costs ~20
+  #     points, so they were never comparable to the purev3 recipe anyway.
+  # Everything else is identical to launch_terminal.sh's lrdecay arm.
+  #
+  #   ./launch_match.sh matchlr 1
+  matchlr)
+    seed="${2:-1}"
+    root="results/ppo_vs_dreamer/cap/match_pol_lrdecay"
+    if [ -f "$root/ppo/$seed/metrics/eval.csv" ]; then
+      echo "SKIP match_pol_lrdecay seed $seed -- artifacts already exist"
+      exit 0
+    fi
+    mkdir -p "$root"
+    nohup ./venv/bin/python scripts/train_ppo.py --seed "$seed" \
+      --num-envs 4 --n-steps 4096 --eval-frac 0.05 --eval-episodes 100 \
+      --checkpoint-frac 0.25 --vecnormalize --closing-speed-coef 1.0 \
+      --proximity-coef 200 --proximity-scale 1.0 --batch-size 512 \
+      --action-repeat 1 --lr-schedule linear --net-arch 1024,1024 \
+      --config-path configs/target/chase_pursuit_big_v3.yaml \
+      --eval-config-path configs/target/chase_pursuit_big_v3.yaml \
+      --total-steps 1500000 --out-root "$root" \
+      > "$root/s$seed.log" 2>&1 &
+    echo "launched match_pol_lrdecay (net_arch=1024,1024, lr decay) seed $seed pid $!"
+    ;;
   *)
-    echo "usage: $0 {seed1|seed2}"; exit 2
+    echo "usage: $0 {seed1|seed2|matchlr [seed]}"; exit 2
     ;;
 esac
