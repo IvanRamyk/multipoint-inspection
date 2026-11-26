@@ -181,3 +181,10 @@ FINAL COMPARISON: success rate = tie (97.6 vs 99.3, inside noise). Dreamer wins
 sample efficiency ~4.5x (330k vs 1.1-1.5M) and reward robustness (unmodified
 reward: Dreamer solves it, PPO 3-10%). PPO wins wall-clock and deployment
 footprint 63x (70,662 flown params, 0.18ms).
+- `2026-11-26T18:03:26Z` E12 Dreamer arms: fixed and relaunched.
+
+Root cause of the three dead runs: scripts/eval.py defaults --dreamer-run-config to <ckpt>/../../config.yaml (the sheeprl run-dir layout). resume_ckpts/best_332k_994pct.ckpt is a bare hand-copied file two levels under the repo root, so the default resolved to /Users/.../dreamer/config.yaml -- nonexistent. Fix: pass resume_ckpts/version_0/config.yaml explicitly (verified matching snapshot: dense_units 512 = S, env config_path chase_pursuit_big_v3). Probed with a 3-episode run first (100% capture, 1.25 ms inference) rather than trusting the patch.
+
+Launcher moved out of /tmp into scripts/ppo_vs_dreamer/orchestration/launch_robust.sh with the rationale, the precommitted reading rule, and an eval.csv idempotence guard. Added a *clean* cell for BOTH algos on the identical 100 seeds (base 777000): E12 must report degradation against each algorithm own clean baseline, not absolutes, because the clean baselines differ (PPO s5 100%, Dreamer 99.3%).
+
+Now running: dreamer_{clean,evasive,noise05,lat3} + ppo_clean, 100 eps each. PPO half already in: evasive 100%, lat3 100%, noise05 34% (65% timeout). noise05 is the cell that decides the experiment.
