@@ -104,27 +104,51 @@ def main() -> None:
     rows = []
     for arm, recs in arms.items():
         recs.sort(key=lambda r: r["seed"])
-        fin = [r["final"] for r in recs]
-        bst = [r["best"] for r in recs]
         max_steps = max(r["final_steps"] for r in recs)
+        # Averaging a finished seed together with one that just started does not
+        # produce a conservative number, it produces a MEANINGLESS one: when
+        # match_pol had a finished 80% seed and a fresh seed at 300k steps, the
+        # naive mean read "40% +/- 57%", which is not a weaker claim about the
+        # recipe -- it is not a claim about the recipe at all. On a learning
+        # curve that is a phase transition (nothing moves before ~800k), an
+        # early seed contributes its pre-transition value, i.e. ~0. So the mean
+        # is taken only over seeds that reached >=MATCH_FRAC of the arm's own
+        # longest run; the rest are listed by name and excluded.
+        MATCH_FRAC = 0.9
+        thresh = MATCH_FRAC * max_steps
+        mature = [r for r in recs if r["final_steps"] >= thresh]
+        young = [r for r in recs if r["final_steps"] < thresh]
+        fin = [r["final"] for r in mature]
+        bst = [r["best"] for r in mature]
         partial = "~" if max_steps < ceiling else " "
-        rows.append((stats.mean(fin), arm, recs, fin, bst, max_steps, partial))
+        rows.append((stats.mean(fin), arm, recs, mature, young, fin, bst,
+                     max_steps, partial))
 
-    for mean_fin, arm, recs, fin, bst, max_steps, partial in sorted(rows, reverse=True):
+    for mean_fin, arm, recs, mature, young, fin, bst, max_steps, partial in sorted(
+            rows, key=lambda t: t[0], reverse=True):
         sd = stats.stdev(fin) if len(fin) > 1 else 0.0
-        print(f"{arm:<18} {len(recs):>2}  {mean_fin:>7.1%}±{sd:>3.0%}  "
+        n = f"{len(mature)}" if not young else f"{len(mature)}/{len(recs)}"
+        print(f"{arm:<18} {n:>2}  {mean_fin:>7.1%}±{sd:>3.0%}  "
               f"{stats.mean(bst):>9.1%} {max(bst):>7.0%}  "
               f"{partial}{max_steps:>8,}  "
-              f"{stats.mean([r['crash'] for r in recs]):>5.0%} "
-              f"{stats.mean([r['timeout'] for r in recs]):>5.0%} "
-              f"{stats.mean([r['min_dist'] for r in recs]):>6.1f}m")
+              f"{stats.mean([r['crash'] for r in mature]):>5.0%} "
+              f"{stats.mean([r['timeout'] for r in mature]):>5.0%} "
+              f"{stats.mean([r['min_dist'] for r in mature]):>6.1f}m")
         if len(recs) > 1:
             per = "  ".join(f"s{r['seed']}={r['final']:.0%}@{r['final_steps']//1000}k"
-                            for r in recs)
+                            for r in mature)
             print(f"{'':<18}     {per}")
+        if young:
+            per = "  ".join(f"s{r['seed']}={r['final']:.0%}@{r['final_steps']//1000}k"
+                            for r in young)
+            print(f"{'':<18}     excluded from mean, still early: {per}")
 
-    print("\n~ = arm still training (fewer steps than the longest arm); "
-          "FINAL is the honest number, BEST is optimistically biased.")
+    print(f"\n~ = arm still training (fewer steps than the longest arm). "
+          f"FINAL is the honest number, BEST is optimistically biased.\n"
+          f"n = seeds in the mean / seeds that exist; seeds below {MATCH_FRAC:.0%} of "
+          f"the arm's longest run are excluded (listed separately) because a\n"
+          f"pre-phase-transition seed averages in as ~0 and destroys the estimate "
+          f"rather than widening it.")
 
 
 if __name__ == "__main__":

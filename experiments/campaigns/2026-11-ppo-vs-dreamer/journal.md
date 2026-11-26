@@ -65,3 +65,41 @@ match_pol/1's finished 1.5M eval.csv (plus 5 train.csv rows) and best.zip was ov
 untrained weights. Repaired: rows with regressing env_steps dropped, best.zip restored from the
 surviving step_1500000.zip (which is the 0.82 eval point, so no real loss). match_tot/1 untouched.
 All launchers now dispatch on $1 AND refuse a seed whose metrics/eval.csv already exists.
+- `2026-11-26T11:27:48Z` PARITY. PPO reaches 97.0% +/- 3% -- the capability gap is gone.
+
+rep1_purev3 seed 2 finished at 99% capture / 0% crash / 1% timeout / min_dist 1.23 m / 11.3 s mean
+catch at 1.507M steps. Seed 3: 95% / 0% / 5% / 1.47 m / 10.9 s. At the matched 1.5M budget that is
+97.0% +/- 3% (n=2) against DreamerV3-S's 99.3-99.5% -- a statistical tie on success, both at 0%
+crashes. Seed 1's 82% is a BUDGET artefact (stopped at 1.2M, still climbing), not a seed outcome;
+seeds 4-5 launched at 1.5M to settle n=4.
+
+The number has now been wrong four times and every cause was mine, never PPO's:
+  3-10%  (E6)       no shaping + a 2M-step curve read as flat, which was actually 500k DECISIONS
+  26%    (E7)       action_repeat=4, added by me at step 2 of a cumulative fix stack
+  ~73%   (E8 v1)    the spawn curriculum, also mine
+  ~89%   (E8 v2)    mean taken while 2 of 3 seeds were still training
+
+What survives, and what the write-up should claim instead of a capability gap:
+  - success: PARITY (97.0 +/- 3 vs 99.3, both 0% crash)
+  - sample efficiency: Dreamer wins ~4.5x (330k vs 1.5M env_steps) -- the real model-based claim
+  - reward robustness: Dreamer wins outright (solves the UNMODIFIED reward; PPO needs a
+    closing-speed term AND a proximity potential, and scores 3-10% without them)
+  - wall-clock: PPO wins on this hardware (~75 min/1.5M on CPU vs Dreamer ~12 steps/min from
+    scratch, which E8 killed as infeasible)
+
+E9 finished: match_tot (9.83M params) ends at 70% with 18% crashes on a degrading curve; match_pol
+(2.14M) at 80%. The 140,807-param net gets 97%. So capacity is neutral-to-HARMFUL over a 70x range
+and the smallest network wins. Caveat recorded: both matched arms were trained WITH the curriculum
+(launched before it was known harmful), so they are matched to each other and to rep1 but not to
+the 97% purev3 recipe.
+
+Retracted E6's verdict in place (kept verbatim under strikethrough -- a six-refutations-deep
+argument for a categorical claim that was internally rigorous and externally false is the most
+useful thing in that entry). Added cross-cutting lesson 10 on phase-transition curves with the
+table of all four premature reads, and hardened cap_summary.py: it now excludes seeds below 90% of
+an arm's longest run from the mean and names them, because mixing a finished seed with a fresh one
+gave "match_pol 40% +/- 57%" -- not a conservative claim but a meaningless one.
+
+The two terminal-precision arms (purev3_lrdecay, purev3_prox) were launched off the bad 88.7%
+reading and are answering a question that probably does not exist; left running since a null result
+is still worth recording.
