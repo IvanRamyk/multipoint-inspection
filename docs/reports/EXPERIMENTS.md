@@ -881,6 +881,63 @@ footprint measurement `scripts/analysis/deploy_footprint.py`.
 
 ---
 
+### E10 — the last 20 points were a learning-rate schedule
+
+**Hypothesis.** Two single-variable arms off the `purev3` recipe, each changing exactly one flag
+that had been plumbed into `train_ppo.py` and never exercised:
+
+* `lrdecay` — `--lr-schedule linear`. A constant LR is still taking full-size steps at 1.5M, so the
+  policy keeps jittering around an optimum it has already found.
+* `prox` — `--proximity-coef 400 --proximity-scale 0.5`. Halve the potential's length scale and
+  double its weight, so the last metre carries more gradient than the approach. Still
+  potential-based, so still unfarmable.
+
+**Result** (n=1 each, 1.5M steps, 100-episode evals on the unmodified v3 task):
+
+| arm | final | best | where best | crash | timeout | mean time-to-catch |
+|---|---|---|---|---|---|---|
+| `purev3_lrdecay` | **100%** | **100%** | 1.51M (the end) | **0%** | **0%** | 11.0 s |
+| `purev3_prox` | 79% | 97% | 1.35M | 0% | 21% | 16.5 s |
+| `purev3` (base, n=2) | 97.0% ± 3% | 97.5% | ~1.12M onward | 0% | 3% | 11.1 s |
+
+**Verdict: linear LR decay is the highest-value single change found for PPO on this task, and
+`prox` is the control that explains why.** The two arms share a base recipe and differ in one flag
+each, and they separate cleanly in *shape*, not just in level: `lrdecay` climbs monotonically to
+100% and its last four evals are 89 → 94 → 91 → 99 → 100, whereas `prox` peaks at 97% and then
+decays 97 → 88 → 76 → 79 over its final 150k steps.
+
+That decay is not specific to `prox`. **Every** PPO arm in this campaign that ran to a constant-LR
+finish shows the same late-training give-back — `match_tot` 83% → 70%, `rep1` seeds oscillating,
+`purev3` s1/s3 wobbling inside their plateau — and E9's "PPO reaches a high value then degrades"
+note recorded it as a property of PPO. It is not. It is an artefact of never having turned on the
+standard PPO setting. Once the LR anneals to zero the degradation disappears and the plateau
+becomes a ceiling the policy actually sits on.
+
+`prox` also costs ~5 s per catch (16.5 s vs 11.0 s). Sharpening the potential near the target buys
+accuracy on the final approach at the price of a slower, more cautious intercept, and its 21%
+timeout rate is the bill. Not worth it; the base potential plus a decaying LR dominates it on both
+axes.
+
+**Caveats, both load-bearing:**
+1. **n=1.** A single seed at 100% is not a 100% recipe — the eval noise floor alone is ±3–4%
+   (lesson 2) and `purev3` itself ranges 95–99% across seeds. Seeds 2 and 3 are running. The
+   honest claim today is "one seed reached 100%/0%/0%", not "PPO solves this task perfectly".
+2. **`lrdecay` s1 is a pre-fix run, so this 100% cannot be independently verified** (lesson 11) —
+   the worst possible checkpoint to lose statistics for. Seeds 2–3 were launched on fixed code
+   specifically so the claim becomes checkable.
+
+**The arm was right for a reason adjacent to the one written down.** `launch_terminal.sh` motivates
+both arms from a "mean failing episode ends ~30 cm short of a 1.2 m catch radius" reading — which
+was itself the fourth premature reading of `purev3` and is retracted (lesson 10). The residual it
+was built to attack was budget, not precision. The LR mechanism it happened to fix is real and
+distinct: late-training *oscillation*, not terminal *resolution*. Worth separating, because the
+next person reading that launcher comment would otherwise draw the wrong lesson from its success.
+
+**Artifacts.** `results/ppo_vs_dreamer/cap/purev3_{lrdecay,prox}/`; launcher
+`scripts/ppo_vs_dreamer/orchestration/launch_terminal.sh`.
+
+---
+
 ## Cross-cutting lessons
 
 1. **Categorize the failure MODE, don't chase the success number.** The "97% precision ceiling"
@@ -939,6 +996,15 @@ footprint measurement `scripts/analysis/deploy_footprint.py`.
     | 50% @960k | "the curriculum buys speed, not feasibility" | mid-transition |
     | 82% @1.21M, n=1 | "the curriculum buys nothing and costs accuracy" | budget-limited seed |
     | 88.7%, 2 of 3 seeds live | "residual is terminal precision, ~30 cm short" | residual was budget |
+    | `lrdecay` 3% @450k, 63% crash | "arm is broken, kill it and free the slot" | **finished at 100%, 0% crash** |
+    | `prox` 1% @375k, 95% crash | "reward-hacked into the ground, kill it" | peaked 97% @1.35M |
+
+    The fifth and sixth entries were caught *before* acting, and only because the check is now
+    mechanical: before killing an arm, pull the winning seed's curve at the same step count.
+    `purev3` s3, which **finished at 95%**, was at 0% capture with a **99% crash rate at 225k** and
+    84% at 375k. A 95%-crashing arm at 375k is therefore not evidence of anything. Those two arms
+    went on to produce E10, the single most valuable PPO result in the campaign — so the cost of
+    this mistake would not have been a wasted slot, it would have been the result.
 
     The operational rules this earns: **(a)** never quote a cross-seed mean that mixes finished and
     running seeds — a pre-transition seed averages in as ~0 and destroys the estimate rather than
