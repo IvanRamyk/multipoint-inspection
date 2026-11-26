@@ -85,7 +85,7 @@ FIG2_DOSE = [
     ("DreamerV3-S (2 checkpoints)", ["drm", "drm-316k"], "#1f77b4", "D", "-"),
 ]
 
-SIGMAS = [0.0, 1.0, 2.0, 4.0, 8.0]
+SIGMAS = [0.0, 1.0, 2.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0]
 
 # The σ=0 cells for the two *learned* arms were measured in E12's clean
 # baseline (`robust/{ppo,dreamer}_clean`), before robust2's seed base was
@@ -256,15 +256,54 @@ def _dose_row(prefixes: list[str], label: str, field: str) -> list[float]:
     return ys
 
 
+def _dose_spread(prefixes: list[str], field: str) -> tuple[list[float], list[float]]:
+    """Per-σ min and max of `field` across an arm's runs.
+
+    The crossover claim lives or dies on whether the two arms' *ranges*
+    overlap, not on whether their means differ, so the band is the figure's
+    actual evidence. σ=0 is left NaN: its cells come from a different seed
+    set (E12's clean baseline) and banding them together would imply a
+    comparability that is not there.
+    """
+    lo, hi = [], []
+    for sigma in SIGMAS:
+        vals = [
+            v
+            for p in prefixes
+            if np.isfinite(v := _cell_metric(ROOT / "robust2" / f"{p}_tp{sigma}", field))
+        ]
+        lo.append(min(vals) if len(vals) > 1 else float("nan"))
+        hi.append(max(vals) if len(vals) > 1 else float("nan"))
+    return lo, hi
+
+
+def _sigma_at(ys: list[float], level: float = 0.5) -> float:
+    """σ at which an arm's capture rate first crosses `level`, by linear
+    interpolation between the two bracketing measured cells.
+
+    This is the honest summary statistic for this figure. Reporting a capture
+    *ratio* at one σ (40% vs 16%) overstates the effect whenever the curve is
+    steep there -- and it is: PPO falls 93%→16% between σ=4 and σ=8. The
+    horizontal shift between two curves is invariant to that steepness.
+    """
+    pts = [(s, y) for s, y in zip(SIGMAS, ys) if s > 0 and np.isfinite(y)]
+    for (s0, y0), (s1, y1) in zip(pts, pts[1:]):
+        if y0 >= level > y1:
+            return s0 + (s1 - s0) * (y0 - level) / (y0 - y1)
+    return float("nan")
+
+
 def figure2(out_dir: Path) -> None:
     fig, (axa, axb, axc) = plt.subplots(1, 3, figsize=(17.0, 4.6))
 
     # ---- Panel A: dose-response -------------------------------------------
     dose: dict[str, dict[float, float]] = {}
+    s50: dict[str, float] = {}
     for label, prefixes, colour, marker, ls in FIG2_DOSE:
         ys = _dose_row(prefixes, label, "capture_rate")
         arr = np.asarray(ys)
         dose[label] = {s: v for s, v in zip(SIGMAS, ys)}
+        s50[label] = _sigma_at(ys)
         ok = np.isfinite(arr)
         axa.plot(
             np.asarray(SIGMAS)[ok],
@@ -276,18 +315,36 @@ def figure2(out_dir: Path) -> None:
             ms=5,
             label=label,
         )
+        # min..max across this arm's runs. Where these bands separate is the
+        # whole content of the crossover claim.
+        lo, hi = _dose_spread(prefixes, "capture_rate")
+        bok = np.isfinite(np.asarray(lo)) & np.isfinite(np.asarray(hi))
+        if bok.any():
+            axa.fill_between(
+                np.asarray(SIGMAS)[bok],
+                100 * np.asarray(lo)[bok],
+                100 * np.asarray(hi)[bok],
+                color=colour,
+                alpha=0.16,
+                lw=0,
+            )
+
+    axa.axhline(50, color="#bbbbbb", lw=0.8, ls=":")
+    for label, _p, colour, _m, _ls in FIG2_DOSE:
+        if np.isfinite(s50.get(label, float("nan"))):
+            axa.plot([s50[label]], [50], marker="|", ms=11, mew=2.0, color=colour)
 
     axa.axvline(1.2, color="#bbbbbb", lw=0.9, ls="--")
-    axa.annotate("σ = catch radius (1.2 m)", xy=(1.3, 8), fontsize=7.5, color="#888888", rotation=90)
+    axa.annotate("σ = catch radius (1.2 m)", xy=(1.35, 8), fontsize=7.5, color="#888888", rotation=90)
     axa.set_xlabel("σ of Gaussian noise on observed target position  (m)")
     axa.set_ylabel("capture rate  (%, 100 episodes/cell)")
     axa.set_ylim(-3, 104)
-    axa.set_xlim(-0.25, 8.4)
-    axa.set_xticks(SIGMAS)
+    axa.set_xlim(-0.3, 10.5)
+    axa.set_xticks([s for s in SIGMAS if s != 7.0])
     axa.grid(alpha=0.25, lw=0.5)
     # Lower-left is the only region no arm passes through: the unfiltered law
-    # is still at 10% when σ reaches 4, so a legend bounded by x<3.6 is clear.
-    axa.legend(loc="lower left", fontsize=7.2, framealpha=0.95)
+    # is still at 10% when σ reaches 4, so a legend bounded by x<4 is clear.
+    axa.legend(loc="lower left", fontsize=7.0, framealpha=0.95)
     axa.set_title("A. A 1-scalar filter beats both learned policies", fontsize=10.5)
 
     # ---- Panel B: the α-ladder against the EMA attenuation law ------------
@@ -337,50 +394,67 @@ def figure2(out_dir: Path) -> None:
     # should be INVARIANT to σ; a memoryless function of the observation should
     # be proportional to it. That is exactly what separates the two arms, and
     # every individual seed/checkpoint falls on its own side of the gap.
+    effort: dict[str, np.ndarray] = {}
     for label, prefixes, colour, marker, ls in FIG2_DOSE:
         ys = np.asarray(_dose_row(prefixes, label, "mean_action_change_mean"))
+        effort[label] = ys
         ok = np.isfinite(ys)
         if not ok.any():
             continue
         axc.plot(np.asarray(SIGMAS)[ok], ys[ok], ls, marker=marker, color=colour, lw=2.0, ms=5, label=label)
     axc.set_xlabel("σ of Gaussian noise on observed target position  (m)")
     axc.set_ylabel("mean |Δaction| between consecutive steps")
-    axc.set_xlim(-0.25, 8.4)
-    # Headroom above the top curve so the "PPO ×17" annotation is not clipped.
+    axc.set_xlim(-0.3, 10.5)
+    # Headroom above the top curve so the ×N annotations are not clipped.
     axc.set_ylim(0.0, 2.45)
-    axc.set_xticks(SIGMAS)
+    axc.set_xticks([s for s in SIGMAS if s != 7.0])
     axc.grid(alpha=0.25, lw=0.5)
-    axc.legend(loc="upper left", fontsize=7.2, framealpha=0.95)
+    axc.legend(loc="upper left", fontsize=7.0, framealpha=0.95)
     axc.set_title("C. DreamerV3 absorbs the noise; PPO passes it to the motors", fontsize=10.5)
-    axc.annotate(
-        "DreamerV3 flat: 0.90 → 0.97 → 0.99",
-        xy=(8.0, 0.99),
-        xytext=(3.4, 0.35),
-        fontsize=7.5,
-        color="#1f77b4",
-        arrowprops=dict(arrowstyle="->", color="#1f77b4", lw=0.8),
-    )
-    axc.annotate(
-        "PPO ×17: 0.10 → 1.35 → 1.68",
-        xy=(8.0, 1.68),
-        xytext=(3.6, 2.12),
-        fontsize=7.5,
-        color="#2ca02c",
-        arrowprops=dict(arrowstyle="->", color="#2ca02c", lw=0.8),
-    )
 
+    def _span(label: str) -> str:
+        """×N growth of an arm's control effort over the measured σ range."""
+        ys = effort.get(label)
+        if ys is None:
+            return "?"
+        fin = [(s, y) for s, y in zip(SIGMAS, ys) if np.isfinite(y)]
+        if len(fin) < 2:
+            return "?"
+        (s0, y0), (s1, y1) = fin[0], fin[-1]
+        return f"{y0:.2f} (σ={s0:g}) → {y1:.2f} (σ={s1:g}) = ×{y1 / y0:.1f}"
+
+    for label, colour, xy, xytext in (
+        ("DreamerV3-S (2 checkpoints)", "#1f77b4", (8.0, 0.99), (3.0, 0.30)),
+        ("PPO (5 verified seeds)", "#2ca02c", (8.0, 1.68), (3.0, 2.12)),
+    ):
+        if label not in effort:
+            continue
+        axc.annotate(
+            f"{label.split(' (')[0]}: {_span(label)}",
+            xy=xy,
+            xytext=xytext,
+            fontsize=7.2,
+            color=colour,
+            arrowprops=dict(arrowstyle="->", color=colour, lw=0.8),
+        )
+
+    s50_txt = "  ".join(
+        f"{lab.split(' (')[0]} {s50[lab]:.1f} m" for lab, *_ in FIG2_DOSE if np.isfinite(s50.get(lab, float("nan")))
+    )
     fig.text(
         0.01,
         0.015,
-        "Panel A σ=0 cells for the two learned arms come from E12's clean baseline (different seed set than σ>0; all σ>0 cells share seed base 777000).\n"
+        "Panel A: shaded band = min..max across an arm's runs (5 PPO seeds, 2 DreamerV3 checkpoints); tick on the 50% line = σ₅₀, the noise level at which\n"
+        f"that arm first falls below half. σ₅₀:  {s50_txt}.  Read the HORIZONTAL shift, not the vertical gap: the curve is steep between σ=4 and σ=8, so a\n"
+        "small shift there shows up as a large capture-rate ratio. σ=0 cells for the learned arms come from E12's clean baseline (different seed set; all σ>0 share seed base 777000).\n"
         "Panel B: α is the EMA coefficient, α=1 is no filtering. Predicted bars read the unfiltered law's own dose-response at σ_eff — no fitted parameter.\n"
-        "Panel C: at σ=8 every PPO seed (1.63–1.74) sits above every DreamerV3 checkpoint (0.90, 1.09) — the gap is seed-replicated, not a single-run artefact.\n"
+        "Panel C: at σ≥4 every PPO seed sits above every DreamerV3 checkpoint, and DreamerV3's effort is flat across the whole sweep — seed-replicated, not a single-run artefact.\n"
         "Caveat on record: α was chosen knowing σ, and neither learned policy was trained under noise, so this prices headroom, not a deployed system.",
-        fontsize=6.6,
+        fontsize=6.4,
         va="bottom",
         color="#444444",
     )
-    fig.tight_layout(rect=(0, 0.105, 1, 1))
+    fig.tight_layout(rect=(0, 0.155, 1, 1))
     for ext in ("png", "pdf"):
         fig.savefig(out_dir / f"fig2_observation_robustness.{ext}", dpi=300)
     plt.close(fig)
