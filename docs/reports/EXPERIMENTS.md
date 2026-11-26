@@ -1,8 +1,10 @@
 # Drone Chase — Experiment Log (DreamerV3)
 
 Single source of truth for every chase-task experiment, in one format. Each entry follows the
-same template: **Question → Setup → Result → Verdict → Artifacts**. Chronological; the last one
-(E5) is the solved result.
+same template: **Question → Setup → Result → Verdict → Artifacts**. Chronological: E1–E5 build the
+task and solve it with DreamerV3 (E5 = 99.3%), E6–E14 are the PPO-vs-DreamerV3 comparison.
+**For the current state of that comparison, skip to "Where the comparison actually stands" below**
+— several earlier entries have since been retracted or superseded, and each says so in place.
 
 **The task.** A quad-rotor *pursuer* must intercept a second quad-rotor *target* that flies a
 randomly re-sampled (per episode), **non-evasive** waypoint route in PyFlyt/PyBullet. Both drones
@@ -25,6 +27,9 @@ pursuit law is hand-coded. A scripted lead-pursuit controller is the reference b
 | E9 | Parameter-matched PPO vs Dreamer-S | Nov 2026 | primitive_drone ~45 cm | state-only | 1.2 m | ~2 m/s | PPO 2.1M & 9.8M params | 78.5% ±2% (2.1M) / 70% (9.8M) | capacity **neutral-to-harmful**; the 141k net wins |
 | E10 | LR decay (+ sharpened potential) | Nov 2026 | primitive_drone ~45 cm | state-only | 1.2 m | ~2 m/s | PPO-MLP 141k | 97.2% ±5% (4 seeds) | **null result** — LR decay does nothing; `prox` actively harmful. Verdict retracted (was written at n=1) |
 | E11 | **Independent verification, 200 fresh seeds** | Nov 2026 | primitive_drone ~45 cm | state-only | 1.2 m | ~2 m/s | PPO-MLP 141k | **97.6% ±4.8%** (5 seeds, 0.1% crash) | **PARITY confirmed under DreamerV3's own eval protocol** (99.3%) |
+| E12 | Observation robustness (noise / latency / evasive) | Nov 2026 | primitive_drone ~45 cm | state-only | 1.2 m | ~2 m/s | PPO 141k vs S | noise σ=4: 93.2% vs 89.5%; σ=8: 15.8% vs 40.0% | **one retraction + three nulls + one survivor.** Same knee for both; the survivor sits at 6.7× the catch radius |
+| E13 | **Unmodified reward, deconfounded** | Nov 2026 | primitive_drone ~45 cm | state-only | 1.2 m | ~2 m/s | PPO-MLP 141k | **1.7%** (3 seeds @2M; 0/5/0) | **DreamerV3's one decisive win.** Full machinery, 6× the budget, one variable — PPO does not learn it; Dreamer gets 99.3% @330k |
+| E14 | Sample efficiency: samples, hours, break-even | Nov 2026 | primitive_drone ~45 cm | state-only | 1.2 m | ~2 m/s | PPO 141k vs S | @326k: Dreamer 91% / PPO 1.6% (14 seeds) | Dreamer wins **samples**; PPO wins **wall-clock 29×**. Break-even 76 ms/env-step — the real drone is 33 ms |
 
 **Arc of best success:** 2% (original cf2x vision task) → 70% (curriculum) → *(reframe: loiter vs
 pursuit)* → 77% → 94% → 97% → **99.3%** (realistic redesign).
@@ -36,13 +41,31 @@ finish its budget, n=4) → **97.6% ±4.8% verified on 200 unseen seeds** (E11).
 proximity potential was me undoing my own handicaps, and they were worth ~70 points between them.
 Nothing after that helped: E9 (15–70× wider networks) and E10 (LR decay) are both null.
 
-**The gap on success is zero, and now independently verified.** PPO **97.6% ± 4.8%** vs DreamerV3-S
-**99.3%**, both measured by the same external harness on 200 fresh seeds (base 777000), 0.1% vs 0%
-crashes — a 1.7-point difference inside the ±3–4% eval noise floor. What DreamerV3 still wins, and
-what the write-up should actually claim: **sample efficiency** (330k vs ~1.1–1.5M env_steps, ~4.5×)
-and **reward robustness** (it solves the task on the *unmodified* reward, where PPO scores 3–10%
-and needs two hand-written shaping terms). PPO wins **wall-clock** on this hardware and
-**deployment footprint** by 63× (E9b). See E11.
+### Where the comparison actually stands (read this first)
+
+**On final success the gap is zero, and it is independently verified.** PPO **97.6% ± 4.8%** vs
+DreamerV3-S **99.3%**, same external harness, 200 fresh seeds (base 777000), 0.1% vs 0% crashes — a
+1.7-point difference inside the ±3–4% eval noise floor (E11). Four axes were then tested to find
+out what, if anything, the world model buys. Two hold up, two do not:
+
+| Claim | Status | The number |
+|---|---|---|
+| **1. Reward specification** | ✅ **holds, decisively** | Remove the two hand-written shaping terms and PPO gets **1.7%** at 2M steps with full machinery (E13); DreamerV3 gets **99.3%** at 330k from the same reward. One variable, ~58× gap, 6× the budget. |
+| **2. Sample efficiency** | ✅ holds on samples, ❌ **reverses on wall-clock** | At DreamerV3's 326k stable-solve budget: Dreamer **91%**, PPO **1.6%** (14 seeds). But PPO reaches ≥90% in **0.94 h** on a laptop CPU vs DreamerV3's **27.4 h** on a dedicated GPU — **29× faster in hours**. Break-even is 76 ms per env-step; this sim is 2.4 ms and a real 30 Hz drone is 33 ms, so both are on PPO's side (E14). |
+| **3. Deployment footprint** | ❌ reversed | DreamerV3 flies 4.48M of its 9.7M params at 1.44 ms/step; PPO flies 70.7k at 0.18 ms — **63×** smaller. A 30 Hz tick is 33 ms, so neither is hardware-bound (E9b). |
+| **4. Observation robustness** | ❌ **largely null** (one retraction) | Evasive target: null. 100 ms latency: null. Position noise: null to σ=4 (3.3× the catch radius; PPO 93.2% vs 89.5%). One survivor at σ=8 (15.8% vs 40.0%) — but that is 6.7× the catch radius, where *both* are non-deployable, and the knee is in the same place for both (E12). The original "PPO collapses, DreamerV3 is immune" result was **retracted**: a VecNormalize artifact on my side, biased in favour of the hypothesis I was testing. |
+
+**So the honest headline is two sentences.** DreamerV3's real advantage on this task is that it
+needs **no reward engineering** and ~4.5× fewer environment samples; PPO matches it on success,
+beats it 29× in wall-clock and 63× in deployment footprint, and is equally robust to observation
+noise over the whole usable range. Capacity is not a factor either way (E9: 15–70× wider PPO nets
+are neutral-to-harmful).
+
+**Open as of the meeting:** E12c (does a one-line EMA filter reproduce DreamerV3's σ=8 tail?) and
+E12d (does PPO + frame-stack / PPO + LSTM reproduce it?) — both running, both precommitted in their
+launcher headers. If either lands at ~40%, claim 4 is a complete null and the surviving difference
+is *memory*, not a world model. Also pending: 3 DreamerV3 replication seeds, since its side of
+every table above rests on 2 checkpoints from 1 run.
 
 ---
 
@@ -1155,6 +1178,58 @@ efficiency and essentially nothing else.** The robustness axis' one publishable 
 (corrected; tags carry `@target_pos`)
 and `results/ppo_vs_dreamer/robust/` (contaminated, retained only as evidence of the artifact).
 Launchers: `scripts/ppo_vs_dreamer/orchestration/launch_robust.sh`, `launch_noise_knee.sh`.
+
+---
+
+## E13 — is "DreamerV3 is more reward-robust" the last surviving E6 artifact? (it is not)
+
+**Question.** After E8–E11 dissolved every other E6 ceiling, two DreamerV3 advantages were left:
+sample efficiency and **reward robustness** — "DreamerV3 solves the *unmodified* reward, PPO scores
+3–10% and needs two hand-written shaping terms." Every other E6 ceiling turned out to be a handicap
+of mine rather than a property of PPO (worth ~70 points between them). This was the only one never
+re-measured, and it was **confounded**: E6's unmodified-reward runs also had no VecNormalize, an 8×
+smaller batch, and a different `n_steps` — and observation normalisation is exactly what separated
+PPO's 26% era from its 97.6% era. So E6 never measured "PPO on the unmodified reward"; it measured
+that *and* broken machinery.
+
+**Setup.** The 97.6%-verified `purev3` recipe — same net (256,256), same VecNormalize,
+`batch_size 512`, `n_steps 4096`, `action_repeat 1`, same `chase_pursuit_big_v3` for train and eval
+— with `--closing-speed-coef 0 --proximity-coef 0`. **One variable** against the verified recipe:
+the reward. Budget **2M steps**, matching E6's own budget, so the result cannot be dismissed as
+"PPO merely got more compute". 3 seeds. Precommitted bands, written before any number landed:
+3–10% = the claim survives; ≥50% = the claim was a machinery artifact; 10–50% = partial.
+
+**Result.** 21 fixed 100-episode evals per seed, through 2.015M steps:
+
+| seed | final capture | peak capture (and where) |
+|---|---|---|
+| 1 | 0% | 1% @500k |
+| 2 | 5% | 19% @1.8M |
+| 3 | 0% | 2% @1.2M |
+| **mean** | **1.7%** | 7.3% |
+
+DreamerV3-S on the identical unmodified reward: **99.3%**, reached at ~330k steps (E5/E11).
+
+**Verdict.** **The claim survives, and now it is deconfounded.** PPO lands at 1.7% (final, mean over
+seeds) — inside the precommitted 3–10% band, if anything *below* it, with full machinery and 6× the
+budget DreamerV3 needed. Seed 2's 19% peak at 1.8M is the most generous reading available and it is
+still a non-solution that did not hold. So this is not a handicap I imposed: **remove the two
+hand-written shaping terms and PPO does not learn this task, while DreamerV3 does, from the same
+reward, in 1/6 the samples.**
+
+This is the one axis where the world model wins decisively and the control is airtight — it is a
+~58× gap at 6× the budget with one variable changed. Note precisely what it is and is not: it is
+about **reward specification**, i.e. how much human reward engineering each method needs to be
+viable, not about observation robustness (E12 is largely null there) and not about final
+performance on a well-shaped reward (E11 is a tie). The mechanism is the usual one for model-based
+RL — learning dynamics from every transition gives a gradient signal even when the extrinsic reward
+is sparse, whereas PPO's advantage estimates are near-zero until it stumbles into a catch — and it
+is consistent with the shape of the curves here: the shaped arms take off at ~800k, the unshaped
+arms never take off at all.
+
+**Artifacts.** `results/ppo_vs_dreamer/cap/purereward/ppo/{1,2,3}/metrics/eval.csv`.
+Launcher: `scripts/ppo_vs_dreamer/orchestration/launch_purereward.sh` (precommitted bands in the
+header).
 
 ---
 

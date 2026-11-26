@@ -258,3 +258,49 @@ the 0->40% gap, the RSSM's contribution here is reproducible by one scalar filte
 
 EXPERIMENTS.md E12 table filled, verdict narrowed to: the robustness axis' one
 publishable finding is about learning vs scripting, not model-based vs model-free.
+- `2026-11-26T19:24:51Z` E12c lands and claim #4 (observation robustness) is DEAD, decisively.
+
+Hand-written pursuit law + ONE scalar of EMA state on the observed target
+world position (alpha=0.1), 100 eps/cell, same seeds, noise on target_pos:
+  sigma                      0      4      8
+  scripted, no filter      100%    10%     0%
+  scripted + EMA(0.1)      ...     99%    93%
+  PPO (5 seeds)            100%  93.2%  15.8%
+  DreamerV3-S (2 ckpts)     98%  89.5%  40.0%
+
+So the one surviving robustness effect is not merely reproducible without a
+world model -- it is EXCEEDED by 53 points by a one-line low-pass filter on a
+controller that does no learning at all. The RSSM is a worse filter than a
+single exponential average.
+
+The measurement cross-checks arithmetically, which is why I believe it: a
+first-order EMA attenuates white noise by sqrt(a/(2-a)), so alpha=0.1 turns
+sigma=8 into sigma_eff=1.84 m, and the UNFILTERED law scores 98% at sigma=2.
+Measured 93%; the 5-point shortfall is the filter's lag. Nothing unexplained.
+
+Inverting that transfer function gives the real quantitative statement. Read
+each method's capture off the scripted dose-response as an effective sigma
+(legitimate here because all three are 98-100% clean):
+  PPO 15.8%     -> sigma_eff ~3.8 m -> noise reduction ~2.1x
+  Dreamer 40.0% -> sigma_eff ~3.4 m -> noise reduction ~2.4x
+  EMA(0.1)                           -> noise reduction  4.4x
+Both learned methods filter a little, the gap between them is small on that
+scale, and a 1-line filter doubles the better of them.
+
+HONEST CAVEAT to carry into the write-up: alpha was chosen knowing sigma,
+while neither learned policy ever saw noise in training. So this is a
+HEADROOM statement -- "trivial filtering supports ~93% here, so neither
+learned method is near what the observation stream allows" -- not a
+like-for-like baseline. Mitigated by fixing alpha=0.1 for the whole row
+rather than tuning per sigma; the alpha 0.2/0.3/0.5 cells at sigma=8 and the
+alpha=0.1 cells at sigma 0/1/2 are running to complete that single-alpha row.
+
+Separately: E13 (purereward) FINISHED at 2.015M, 3 seeds -> 0%/5%/0%, mean
+1.7% final, peaks 1/19/2%. Inside its precommitted 3-10% band, so the reward
+specification claim SURVIVES deconfounded (same VecNormalize, same batch,
+same n_steps, same net, 6x Dreamer's budget, one variable). Written up as E13;
+this is now the ONE axis where the world model wins decisively.
+
+EXPERIMENTS.md headline rewritten as a 4-claim table: #1 reward
+specification HOLDS, #2 samples hold but wall-clock reverses 29x, #3
+footprint reversed 63x, #4 observation robustness NULL.
