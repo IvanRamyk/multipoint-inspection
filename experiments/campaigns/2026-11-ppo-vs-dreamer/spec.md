@@ -53,7 +53,14 @@ task or reward — without touching the Phase-1 fair comparison.
 | `ABL-GAMMA` | planning-horizon mismatch (0.99 vs 0.997)? | unchanged | done — refuted |
 | `ABL-EXPLORE` | exploration pressure / temporal correlation? | unchanged | done — refuted |
 | `FIX` | cumulative PPO-side fixes: VecNormalize, action repeat | **unchanged** | done — cured crashes, not capture |
-| `FIX-REWARD` | closing-speed + proximity-potential shaping | **changed — labelled separately** | in progress |
+| `FIX-REWARD` | closing-speed + proximity-potential shaping | **changed — labelled separately** | done — 97.6% ±4.8% (E8/E10/E11) |
+| `CAP` | does PPO need DreamerV3's parameter count? | shaped | done — null; 15–70× wider is neutral-to-harmful (E9) |
+| `VERIFY` | independent re-eval, 200 unseen seeds, both methods | shaped | done — **parity**, 97.6% vs 99.3% (E11) |
+| `ROBUST` | world-model advantage under noise / latency / evasive target | shaped, eval-only | done — **1 retraction, 3 nulls**; the survivor is killed by a 1-scalar EMA (E12, E12c) |
+| `PUREREWARD` | PPO on the unmodified reward, with full machinery | **unchanged** | done — 1.7% @2M, 3 seeds; DreamerV3's one decisive win (E13) |
+| `MEM` | is the world model's edge just memory? PPO+frame-stack(4), PPO+LSTM | shaped | running — 2 seeds each (E12d) |
+| `SPARSITY` | *how much* sparser a reward does DreamerV3 tolerate? | **shaping scaled ×{0.3, 0.1, 0.03}** | running — stage 1, 1 seed/level to locate the knee (E15) |
+| `DRM-SEEDS` | DreamerV3's own seed variance — its side of every table rests on 1 run | shaped | launching — 2 seeds + the existing run = n=3 |
 
 ## Behaviour criteria
 
