@@ -103,3 +103,26 @@ gave "match_pol 40% +/- 57%" -- not a conservative claim but a meaningless one.
 The two terminal-precision arms (purev3_lrdecay, purev3_prox) were launched off the bad 88.7%
 reading and are answering a question that probably does not exist; left running since a null result
 is still worth recording.
+- `2026-11-26T11:37:48Z` VecNormalize verifiability bug found and fixed (ee60ffd, 8f48fd9, 57c3267).
+
+PPO obs normalization stats were never written to disk; the training loop's own
+eval used live in-memory stats while eval_common.load_ppo_policy applied none. So
+every PPO checkpoint so far is unusable outside its training process, and
+scripts/eval.py would have scored one at ~0% and reported it as real. Fixed both
+sides + verified end-to-end on a throwaway run (which caught a second bug:
+VecNormalize.load(venv=None) raises in SB3 2.9.2).
+
+Unrecoverable cost: purev3 s2 (99%) and s3 (95%) -- the headline parity result --
+have no stats on disk and can never be independently verified. Killed s4/s5 at
+~8 min in and relaunched on fixed code so the 97% becomes checkable on fresh
+seeds, matching how Dreamer's 99.3% was validated. Voided partials moved to
+results/_voided_no_vecnorm_stats/.
+
+Also: did NOT kill purev3_lrdecay (3% @450k, 63% crash) or purev3_prox (1%
+@375k, 95% crash) despite looking pathological -- checked first, and purev3 s3,
+which FINISHED at 95%, had 99% crash at 225k and 84% at 375k. Indistinguishable
+from the winner at this step count. Lesson 10 nearly claimed a fifth victim.
+
+E9b updated: rep1_purev3 shares rep1's net exactly, so 97.0% sits on the
+70,662-flown-param row. The 'Dreamer buys 23 points with 63x params' reading was
+a curriculum artefact; real gap ~2 points, inside the noise floor.
