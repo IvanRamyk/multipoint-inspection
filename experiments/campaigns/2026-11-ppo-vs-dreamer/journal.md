@@ -217,3 +217,44 @@ Fix: --obs-noise-dims with presets target_pos (9-11, default) / target (9-14) / 
 Still valid from E12: evasive (PPO 100%, Dreamer 99%) and latency-3 (PPO 100%, Dreamer 99%) involve no noise. Those stand.
 
 Relaunched as E12b under results/ppo_vs_dreamer/robust2/: sigma in {1,2,4,8} m on target_pos for both algos, 100 eps, seed base 777000. sigma=0.5 is already known to be a no-op for PPO, so the sweep starts where the perturbation is comparable to the catch radius.
+- `2026-11-26T19:03:25Z` E12b corrected noise curve: sigma 1/2/4/8 m on target_pos (dims 9-11) only, 100 eps, seed base 777000.
+
+               sigma=1  sigma=2  sigma=4  sigma=8   clean
+  PPO s5         100%     100%      85%      11%     100%
+  DreamerV3-S     99%      97%      89%      37%      98%
+
+Proper monotone dose-response on BOTH sides now (the old all-dims harness gave PPO a flat 26-36% rail from sigma=0.05 upward, which was the saturation artifact). Same knee for both methods: fine to sigma=2, bending by 4, broken by 8. The only difference is the tail: at sigma=8 PPO loses 89 points against its own clean baseline, Dreamer 61.
+
+Did NOT write that up as a win. n=1 vs n=1 is the exact shape of all six premature readings in this campaign, and the contaminated wave already demonstrated a PPO seed spread of 4-79% at a SINGLE sigma. Launched wave knee-seeds: the four other E11-verified PPO checkpoints plus Dreamer best_316k at sigma 4 and 8, kill condition precommitted in launch_noise_knee.sh (if the PPO spread at sigma=8 reaches into Dreamer 37%, the gentler-tail claim is dead and the honest statement is that both collapse with seed noise larger than the method difference).
+
+First replication cell already landed and it bites: ppo-s4 at sigma=4 scores 98%, where ppo-s5 scored 85% and Dreamer 89%. So sigma=4 is a NULL -- the PPO seed spread brackets Dreamer.
+
+Launch gotcha worth keeping: the first attempt at this wave died instantly on all four Dreamer cells with "unrecognized arguments --algo dreamer_v3 --dreamer-run-config ..." while printing a usage line that listed those very flags. Cause: the command was issued from the agent zsh shell, where unquoted "$extra" does not word-split, so the whole string arrived as ONE argv element. PPO cells need no $extra and ran fine, which made it look Dreamer-specific. Fix: the wave is now a real #!/bin/bash script, scripts/ppo_vs_dreamer/orchestration/launch_noise_knee.sh.
+
+Also confirmed by auditing scenario_tags: EVERY noise cell under results/ppo_vs_dreamer/robust/ lacks an @dims field, which is the marker of the pre-fix all-dims harness. All of them are contaminated and superseded by robust2/.
+- `2026-11-26T19:15:56Z` E12 control landed and E12 is now closed.
+
+Scripted pursuit (tools/run_baselines.py::pursuit_action -- no state, no memory, no
+learning) on the same 100 episodes, noise on target_pos only:
+  sigma      0     1     2     4     8
+  scripted 100%  100%   98%   10%    0%
+  PPO      100%  100%  100%  93.2%  15.8%   (n=5 seeds)
+  Dreamer   98%   99%   97%  89.5%  40.0%   (n=2 ckpts)
+
+Two readings, and the smaller one is the Dreamer result:
+1. The sigma=8 survivor clears its control. Memoryless law = 0/100, mean closest
+   approach 5.56 m (it never arrives). So capture at sigma=8 needs something
+   learned; it is NOT a task property under noise, which was the failure mode that
+   produced the retracted E12. The one surviving robustness effect is real.
+2. The dominant effect in the table is learning itself, and PPO owns all of it.
+   At sigma=4 both learned policies ~90% vs scripted 10% -- a ~9x gap, larger than
+   any Dreamer-vs-PPO difference anywhere in this campaign.
+
+Mechanism is NOT action smoothing: at sigma=8 the scripted law is the smoothest arm
+(mean_action_change 0.81) and PPO the twitchiest (1.65), yet PPO captures 16x more
+often. Logged as unidentified rather than guessed. Next control E12c: scripted law
+plus a first-order EMA on the observed target position -- if an EMA recovers most of
+the 0->40% gap, the RSSM's contribution here is reproducible by one scalar filter.
+
+EXPERIMENTS.md E12 table filled, verdict narrowed to: the robustness axis' one
+publishable finding is about learning vs scripting, not model-based vs model-free.

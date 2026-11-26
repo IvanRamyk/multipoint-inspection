@@ -1031,6 +1031,133 @@ per-episode `eval_episodes/*.jsonl`, all in the same schema as the training eval
 
 ---
 
+## E12 — does the world model buy ROBUSTNESS? (one retraction, three nulls, one survivor)
+
+**Question.** After E11 the two algorithms tie on clean capture. A tie on the nominal task does
+not make the methods equivalent: DreamerV3 carries a learned transition model and a recurrent
+latent state, so it has machinery for (a) predicting where the target will be and (b) filtering a
+noisy observation over time that a feed-forward PPO policy simply does not have. If that
+machinery is worth anything it should appear when the observation stops being clean and
+instantaneous. This was the one remaining place where DreamerV3 could win on *method*.
+
+**Setup.** All perturbations are applied at **eval only**, in `scripts/eval.py`; neither policy is
+retrained or fine-tuned and the env, reward and spaces are untouched. 100 episodes per cell on the
+identical seed base (777000), so cells are paired. Degradation is read against **each algorithm's
+own clean baseline** (PPO 100%, DreamerV3 98%) — the clean baselines differ, and absolute columns
+would smuggle that difference into every cell.
+
+### 🔴 Retraction: the first version of this entry was my own harness artifact
+
+The original E12 reported *"PPO collapses under observation noise (34%) while DreamerV3 is immune
+(97%)"* and explained it with latent-state filtering. **That result was invalid, and the bug was
+on PPO's side of the comparison.** `PerturbedEnv` added noise to all 15 `state` dims. Dims 6–8 are
+wind, and `chase_pursuit_big_v3` has `wind_enabled: false`, so those three inputs are *identically
+zero* in every training sample. PPO is evaluated behind VecNormalize, whose `obs_rms` std for a
+constant dimension converges to ~1e-4 — so σ = 0.05 m of "sensor noise" arrived at the policy as
+**~498 normalized units**, clipped to the `clip_obs=10` rail with a random sign every step. Three
+inputs pinned to a value the policy had never seen: an out-of-distribution input, not a noisy
+sensor. DreamerV3 has no VecNormalize, so the identical flag reached it as a harmless 0.05 in
+physical units. **The comparison was unfair in the world model's favour** — i.e. in favour of the
+hypothesis I was testing.
+
+The curve shape was the tell, and I had it in hand *before* writing the result up: PPO fell
+100% → 36% at σ=0.05 (4% of the 1.2 m catch radius) and then stayed **flat at 26–36% all the way
+to σ=1.0**. A physical quantity cannot do that; a channel already pinned to its clipping rail can,
+because it cannot saturate further. Verified directly: with noise on dims 9–11 only, the same
+checkpoint scores **100% at σ=0.5** where the old harness said 34%.
+
+Fixed with `--obs-noise-dims` (default `target_pos`, the safe option; the artifact is opt-in as
+`all`), and the dims now appear inside `scenario_tag`. **Every noise cell under
+`results/ppo_vs_dreamer/robust/` has no `@dims` field in its tag — that absence is how you
+identify a contaminated cell.** All of them are superseded by `robust2/`.
+
+### The three conditions, re-measured
+
+| condition | PPO | DreamerV3-S | verdict |
+|---|---|---|---|
+| clean | 100% | 98% | baseline |
+| evasive target (steers away) | 100% | 99% | **null** |
+| 100 ms latency (3 control steps) | 100% | 99% | **null** |
+| obs noise, σ on target position | see curve | see curve | **see below** |
+
+Evasive and latency are clean nulls: neither involves noise, both leave both algorithms at
+ceiling. The prediction machinery buys nothing when the target is non-evasive-trained-but-evasive
+at eval, and 100 ms of staleness is simply not enough to matter at these speeds.
+
+### The corrected noise dose-response (seed-replicated)
+
+σ is in metres on the observed target position (dims 9–11); the catch radius is **1.2 m**, so σ=4
+is 3.3× the radius and σ=8 is 6.7×. PPO is 5 E11-verified checkpoints, DreamerV3 is its 2
+available checkpoints — means, never the best cell:
+
+| σ (m) | PPO | DreamerV3-S | scripted pursuit (no memory, no learning) |
+|---|---|---|---|
+| 0 (clean) | 100% | 98% | 100% |
+| 1 | 100% | 99% | 100% |
+| 2 | 100% | 97% | 98% |
+| 4 | **93.2% ± 5.6%** (n=5, 85–98%) | 89.5% (n=2, 89–90%) | **10%** |
+| 8 | **15.8% ± 5.4%** (n=5, 10–23%) | **40.0%** (n=2, 37–43%) | **0%** |
+
+**σ ≤ 4 is a null result *between the two learned methods*, and the seed replication is what
+settled it.** At σ=4 the single-seed reading was PPO 85% vs Dreamer 89%, which looked like a small
+Dreamer win; across five PPO seeds the mean is **93.2%** and the spread (85–98%) *brackets*
+DreamerV3. My own precommitted kill condition (PPO max ≥ Dreamer min) fires here. Up to 3.3× the
+catch radius the world model buys nothing *over PPO*.
+
+**σ=8 is the one surviving difference: 40.0% vs 15.8%**, pooled two-proportion z = 6.9, and the
+PPO spread (max 23%) does not reach DreamerV3's floor (37%), so the kill condition does *not*
+fire. DreamerV3 degrades ~2.5× more gently in the tail.
+
+**But read what that regime is.** σ=8 m is 6.7× the catch radius — a target-position estimate so
+corrupted that *both* methods are far below anything deployable (40% and 16%). The *knee is in
+the same place for both* (fine to σ=2, bending at 4, broken at 8). So the honest claim is narrow:
+**the world model does not extend the usable noise range at all; it only degrades more slowly
+inside a regime where neither policy works.** That is a much weaker statement than the retracted
+one, and it is the one the data supports.
+
+### What the zero-machinery control adds (`--algo scripted`, 100 eps/cell, same seeds)
+
+The scripted arm is `tools/run_baselines.py::pursuit_action` — a hand-written lead-pursuit law with
+**no state, no memory, no learning**, reading the same perturbed `obs["state"]`. It exists because
+"DreamerV3 keeps capturing under noise" is only evidence of *latent-state filtering* if a
+memoryless controller degrades the way PPO does. Two things fall out, and the smaller one is the
+Dreamer result:
+
+1. **The σ=8 survivor is not a task artifact.** The memoryless law scores **0/100** at σ=8, mean
+   closest approach **5.56 m** — it does not merely miss, it never arrives. So capture at σ=8
+   requires something learned, and attributing DreamerV3's 40% to a property of the task under
+   noise (the mistake that produced the retracted E12) is ruled out. The one surviving effect
+   survives its own control.
+2. **The far bigger effect in this table is learning itself, and PPO has all of it.** At σ=4 both
+   learned policies hold ~90% while the scripted law collapses to **10%** — a ~9× gap, larger than
+   any DreamerV3-vs-PPO difference anywhere in the campaign. Noise tolerance on this task is
+   conferred by *learning a policy at all*, not by learning a world model.
+
+**The mechanism is not action smoothing, and I cannot yet name what it is.** The obvious story —
+learned policies low-pass the per-step noise through smoother commands — is contradicted by the
+logged `mean_action_change`: at σ=8 the scripted law is the *smoothest* arm (0.81) while PPO is the
+twitchiest (1.65) and still captures 16× more often. Whatever the learned policies do with a
+corrupted target estimate, it is not "move less". The cheap discriminating control is
+**scripted + a first-order low-pass on the observed target position**: if an EMA filter recovers
+most of the 0% → 40% gap, then what the RSSM buys here is reproducible by one scalar filter, which
+is a crisp and deflating mechanism statement; if it does not, the filtering claim has real content.
+That is run as E12c rather than asserted either way.
+
+**Verdict.** Robustness was the last candidate for a method-level DreamerV3 win, and it mostly is
+not one: evasive null, latency null, noise null to 3.3× the catch radius. One real effect survives
+at 6.7× the catch radius — and it clears a memoryless control that scores zero there — but it lives
+in a regime where both policies have already failed. Combined with E11 (success parity) and E14
+(PPO wins wall-clock), **the honest summary is that DreamerV3's advantage on this task is sample
+efficiency and essentially nothing else.** The robustness axis' one publishable finding is about
+*learning vs scripting*, not about *model-based vs model-free*.
+
+**Artifacts.** `results/ppo_vs_dreamer/robust2/{ppo,ppo-*,drm,drm-316k,scripted}_tp<σ>/eval.csv`
+(corrected; tags carry `@target_pos`)
+and `results/ppo_vs_dreamer/robust/` (contaminated, retained only as evidence of the artifact).
+Launchers: `scripts/ppo_vs_dreamer/orchestration/launch_robust.sh`, `launch_noise_knee.sh`.
+
+---
+
 ## E14 — sample efficiency on three axes: samples, hours, and the break-even between them
 
 **Question.** The campaign precommitted `env_steps` as the fairness axis, and on that axis

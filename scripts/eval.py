@@ -203,7 +203,40 @@ def build_eval_env(config_path: str, target_behavior: str, noise_std: float,
     return env
 
 
+class ScriptedPursuitPolicy:
+    """The hand-coded lead-pursuit law, driven by the PERTURBED observation.
+
+    THE ZERO-MACHINERY REFERENCE. Under observation noise, DreamerV3 retaining
+    more capture than PPO is only evidence of *latent-state filtering* if a
+    controller with no state, no memory and no learning degrades like PPO does.
+    If instead this scripted law also holds up, then the surviving capture is a
+    property of the TASK under noise -- a zero-mean error on the target
+    position partly cancels over an approach, and the 1.2 m catch radius
+    forgives the rest -- and attributing it to a world model would be reading
+    mechanism into a task property. That mistake has already happened once in
+    this campaign (the retracted E12), so the control runs alongside.
+
+    It consumes obs["state"] exactly as the policies do, so PerturbedEnv's
+    noise and latency reach it identically. Imported from tools/run_baselines
+    rather than reimplemented, so the baseline cannot drift from the one every
+    other comparison in the campaign uses.
+    """
+
+    def __init__(self) -> None:
+        sys.path.insert(0, str(PROJECT_ROOT / "tools"))
+        from run_baselines import pursuit_action
+        self._act = pursuit_action
+
+    def reset(self) -> None:
+        pass  # stateless by construction -- that is the entire point
+
+    def act(self, obs: dict) -> np.ndarray:
+        return self._act(obs)
+
+
 def load_policy(checkpoint: str, algo: str, device: str, dreamer_run_config: str | None):
+    if algo == "scripted":
+        return ScriptedPursuitPolicy(), algo
     if algo == "auto":
         algo = "ppo" if checkpoint.endswith(".zip") else "dreamer_v3"
     if algo == "ppo":
@@ -213,8 +246,13 @@ def load_policy(checkpoint: str, algo: str, device: str, dreamer_run_config: str
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--checkpoint", required=True)
-    ap.add_argument("--algo", choices=["auto", "ppo", "dreamer_v3"], default="auto")
+    # Not required for --algo scripted: the hand-coded controller has no
+    # checkpoint, and demanding a dummy path would mean one more thing that
+    # can be silently wrong in a cell.
+    ap.add_argument("--checkpoint", default="")
+    ap.add_argument("--algo", choices=["auto", "ppo", "dreamer_v3", "scripted"], default="auto",
+                    help="scripted = the hand-coded lead-pursuit law, the zero-machinery "
+                         "reference for any robustness claim (no state, no memory, no learning).")
     ap.add_argument("--dreamer-run-config", default=None,
                      help="DreamerV3 only: path to that training run's Hydra config.yaml "
                           "(algo/model hyperparams). Defaults to <ckpt>/../../config.yaml "
@@ -236,6 +274,8 @@ def main() -> None:
     ap.add_argument("--out-dir", default=None,
                      help="Defaults to results/ppo_vs_dreamer/generalization/<algo>/<scenario_tag>/")
     args = ap.parse_args()
+    if args.algo != "scripted" and not args.checkpoint:
+        ap.error("--checkpoint is required unless --algo scripted")
 
     policy, algo = load_policy(args.checkpoint, args.algo, args.device, args.dreamer_run_config)
 
