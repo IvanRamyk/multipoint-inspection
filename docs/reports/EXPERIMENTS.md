@@ -617,14 +617,25 @@ Per-seed `rep1`: **85% / 62% / 71%**.
   at 0% crashes** — by far the tightest, safest approach in the campaign — while still capturing
   only 18%. "Arrives close, reliably, and can't finish" is a *control-resolution* signature, not
   a reward signature. That reading is what prompted testing the decision rate.
-- **The spawn curriculum accelerates learning but is probably not required.** `rep1_purev3` trains
-  directly on the real 55 m spawn and trailed badly early (14% @840k vs 26% for curriculum-trained
-  `rep1` at the same step) — but by 960k it had reached **50%** and was still climbing, so the
-  curriculum buys speed, not feasibility. An earlier draft of this entry called the curriculum
-  "load-bearing" on the 840k snapshot alone; that was a plateau misread as a ceiling, which is the
-  same mistake as reading E6's 800k runs as "PPO can't learn this". Note the transfer direction in
-  `rep1`: it *trains* at a 15 m spawn and *evaluates* at 55 m, so its result is genuine
-  generalisation, not a restatement of its training distribution.
+- **The spawn curriculum is not needed, and is actively worse.** `rep1_purev3` trains directly on
+  the real 55 m-spawn v3 task — no curriculum, no distribution shift between train and eval — and
+  **beats the curriculum arm on every axis**: 82% vs 76.7% capture, **0% vs 8% crash**, and mean
+  `min_distance` **1.65 m vs 17.3 m**. Its curve is a clean monotone climb (1% @120k → 14% @840k →
+  50% @960k → 78% @1.2M → 82%). Plausible mechanism: the curriculum arm spends its whole budget
+  optimising for a 15 m spawn it will never see at eval, so it is solving a different problem and
+  pays for it in both success and safety. The `min_distance` gap is the tell — 1.65 m means
+  *almost every* episode ends at contact range, whereas 17.3 m means the curriculum policy's
+  failures are catastrophic losses of the target.
+  **This is the third reading of this one arm, and the first two were both mine and both wrong**:
+  I called the curriculum "load-bearing" off the 14% @840k snapshot (a plateau misread as a
+  ceiling — the same error as reading E6's 800k runs as "PPO can't learn this"), then softened it
+  to "buys speed, not feasibility" at 50% @960k, and the finished run says it buys nothing and
+  costs accuracy. The lesson is not about curricula: **do not characterise an arm before it
+  terminates**, on a task whose learning curve is a phase transition.
+- **Budget beyond ~1.2M buys nothing.** `rep1_long` (same recipe, 2.5M ceiling) reads **76.5%**
+  (80 / 73) at 1.5M against `rep1`'s 76.7% at 1.2M. So seed 1's 85% was **seed variance, not a
+  budget ceiling** — which retires the "still climbing at the ceiling" hypothesis that motivated
+  the longer runs. Stopped early once the two curves coincided.
 - **The remaining 27% is not near-misses.** `rep1`'s failures split 14% timeout / 13% crash with a
   mean `min_distance` of 20 m, which at 85% capture means the failing episodes end ~130 m away.
   PPO's residual failure mode is *losing the target entirely*, not missing the sphere.
