@@ -1,0 +1,97 @@
+# @package _global_
+#
+# EXACT replication target for the DreamerV3 result the PPO-vs-DreamerV3
+# comparison is built on: resume_ckpts/best_332k_994pct.ckpt (99.3% capture).
+#
+# WHY THIS FILE EXISTS. Every number on the DreamerV3 side of the campaign
+# comes from ONE training run, while PPO has 11 seeds. That asymmetry is the
+# first thing a reviewer will attack, and it is asymmetric in the direction
+# that flatters the hypothesis. Fixing it means re-running DreamerV3 from
+# scratch with the SAME architecture and hyperparameters -- not "a DreamerV3-S
+# run", but that one.
+#
+# `exp=drone_chase` cannot be used for this: it is XS, on CPU, and feeds the
+# depth camera (cnn_keys: [depth]). The checkpoint under replication is S,
+# state-only (cnn_keys empty), GPU, 16-mixed. Reproducing it through a pile of
+# --override flags on the command line would leave the actual configuration
+# recorded nowhere except a shell history, so it lives here instead.
+#
+# Every value below was READ OUT of resume_ckpts/version_0/config.yaml, the
+# Hydra snapshot that run wrote, rather than reconstructed from memory:
+#   dense_units 512 | mlp_layers 2 | stochastic 32x32 | recurrent 512
+#   horizon 15 | gamma 0.996997 | lmbda 0.95 | unimix 0.01
+#   wm lr 1e-4 eps 1e-8 | actor/critic lr 8e-5 eps 1e-5
+#   batch 16 x seq 32 | replay_ratio 1 | learning_starts 1000
+#   env.num_envs 8 | sync_env true | action_repeat 1 | buffer 100000
+#   fabric gpu / 16-mixed
+#
+# total_steps is 400k: the original stabilised above 90% capture at ~326k, so
+# 400k leaves headroom to confirm the plateau without paying for a long tail.
+# checkpoint.every is 20000, not the 1000 that tools/launch_run.py defaults to
+# -- at ~105 MB per checkpoint, every-1000 over 400k steps would write ~42 GB
+# per seed onto a rented disk.
+
+defaults:
+  - dreamer_v3
+  - override /algo: dreamer_v3_S
+  - override /env: drone_chase
+  - override /model_manager: dreamer_v3
+  - _self_
+
+algo:
+  total_steps: 400000
+  replay_ratio: 1
+  learning_starts: 1000
+  per_rank_batch_size: 16
+  per_rank_sequence_length: 32
+  horizon: 15
+  gamma: 0.996996996996997
+  lmbda: 0.95
+  unimix: 0.01
+  dense_units: 512
+  mlp_layers: 2
+  # STATE-ONLY. chase_pursuit_big_v3.yaml sets observe_depth: false, so there
+  # is no depth key in the observation at all -- leaving [depth] in cnn_keys
+  # would crash the encoder build, and silently adding a camera would change
+  # the task rather than replicate it.
+  cnn_keys:
+    encoder: []
+    decoder: []
+  mlp_keys:
+    encoder: [state]
+    decoder: [state]
+  world_model:
+    stochastic_size: 32
+    discrete_size: 32
+    recurrent_model:
+      recurrent_state_size: 512
+    optimizer:
+      lr: 1e-4
+      eps: 1e-8
+  actor:
+    optimizer:
+      lr: 8e-5
+      eps: 1e-5
+  critic:
+    optimizer:
+      lr: 8e-5
+      eps: 1e-5
+
+env:
+  num_envs: 8
+  sync_env: true
+  action_repeat: 1
+
+fabric:
+  accelerator: gpu
+  precision: 16-mixed
+
+buffer:
+  size: 100000
+  checkpoint: false
+
+checkpoint:
+  every: 20000
+
+metric:
+  log_every: 1000
