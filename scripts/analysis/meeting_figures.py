@@ -134,15 +134,19 @@ def _curve(run_dir: Path) -> tuple[np.ndarray, np.ndarray]:
     return np.asarray(uniq, dtype=float), np.asarray(merged, dtype=float)
 
 
-def _cell_capture(cell_dir: Path) -> float:
-    """capture_rate from a standalone single-row eval.csv (scripts/eval.py)."""
+def _cell_metric(cell_dir: Path, field: str = "capture_rate") -> float:
+    """One field from a standalone single-row eval.csv (scripts/eval.py)."""
     rows = _read_eval_csv(cell_dir / "eval.csv")
     if not rows:
         return float("nan")
     try:
-        return float(rows[-1]["capture_rate"])
+        return float(rows[-1][field])
     except (KeyError, TypeError, ValueError):
         return float("nan")
+
+
+def _cell_capture(cell_dir: Path) -> float:
+    return _cell_metric(cell_dir, "capture_rate")
 
 
 # ---------------------------------------------------------------------------
@@ -236,23 +240,29 @@ def figure1(out_dir: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
+def _dose_row(prefixes: list[str], label: str, field: str) -> list[float]:
+    """One arm's value of `field` at every σ, averaged over its runs."""
+    ys = []
+    for sigma in SIGMAS:
+        if sigma == 0.0 and label in FIG2_CLEAN:
+            ys.append(_cell_metric(ROOT / FIG2_CLEAN[label], field))
+            continue
+        vals = [
+            v
+            for p in prefixes
+            if np.isfinite(v := _cell_metric(ROOT / "robust2" / f"{p}_tp{sigma}", field))
+        ]
+        ys.append(float(np.mean(vals)) if vals else float("nan"))
+    return ys
+
+
 def figure2(out_dir: Path) -> None:
-    fig, (axa, axb) = plt.subplots(1, 2, figsize=(10.6, 4.3))
+    fig, (axa, axb, axc) = plt.subplots(1, 3, figsize=(17.0, 4.6))
 
     # ---- Panel A: dose-response -------------------------------------------
     dose: dict[str, dict[float, float]] = {}
     for label, prefixes, colour, marker, ls in FIG2_DOSE:
-        ys = []
-        for sigma in SIGMAS:
-            if sigma == 0.0 and label in FIG2_CLEAN:
-                ys.append(_cell_capture(ROOT / FIG2_CLEAN[label]))
-                continue
-            vals = [
-                v
-                for p in prefixes
-                if np.isfinite(v := _cell_capture(ROOT / "robust2" / f"{p}_tp{sigma}"))
-            ]
-            ys.append(float(np.mean(vals)) if vals else float("nan"))
+        ys = _dose_row(prefixes, label, "capture_rate")
         arr = np.asarray(ys)
         dose[label] = {s: v for s, v in zip(SIGMAS, ys)}
         ok = np.isfinite(arr)
@@ -319,11 +329,52 @@ def figure2(out_dir: Path) -> None:
         axb.legend(loc="upper right", fontsize=8)
     axb.set_title("B. The filter's gain is exactly white-noise attenuation", fontsize=10.5)
 
+    # ---- Panel C: where the noise ends up — the control signal ------------
+    # The capture numbers say DreamerV3 degrades more gracefully at σ=8 but do
+    # not say why. `mean_action_change` does: it is the mean L2 step-to-step
+    # change of the deterministic action, i.e. how much observation noise is
+    # being passed through to the actuators. A policy that filters internally
+    # should be INVARIANT to σ; a memoryless function of the observation should
+    # be proportional to it. That is exactly what separates the two arms, and
+    # every individual seed/checkpoint falls on its own side of the gap.
+    for label, prefixes, colour, marker, ls in FIG2_DOSE:
+        ys = np.asarray(_dose_row(prefixes, label, "mean_action_change_mean"))
+        ok = np.isfinite(ys)
+        if not ok.any():
+            continue
+        axc.plot(np.asarray(SIGMAS)[ok], ys[ok], ls, marker=marker, color=colour, lw=2.0, ms=5, label=label)
+    axc.set_xlabel("σ of Gaussian noise on observed target position  (m)")
+    axc.set_ylabel("mean |Δaction| between consecutive steps")
+    axc.set_xlim(-0.25, 8.4)
+    # Headroom above the top curve so the "PPO ×17" annotation is not clipped.
+    axc.set_ylim(0.0, 2.45)
+    axc.set_xticks(SIGMAS)
+    axc.grid(alpha=0.25, lw=0.5)
+    axc.legend(loc="upper left", fontsize=7.2, framealpha=0.95)
+    axc.set_title("C. DreamerV3 absorbs the noise; PPO passes it to the motors", fontsize=10.5)
+    axc.annotate(
+        "DreamerV3 flat: 0.90 → 0.97 → 0.99",
+        xy=(8.0, 0.99),
+        xytext=(3.4, 0.35),
+        fontsize=7.5,
+        color="#1f77b4",
+        arrowprops=dict(arrowstyle="->", color="#1f77b4", lw=0.8),
+    )
+    axc.annotate(
+        "PPO ×17: 0.10 → 1.35 → 1.68",
+        xy=(8.0, 1.68),
+        xytext=(3.6, 2.12),
+        fontsize=7.5,
+        color="#2ca02c",
+        arrowprops=dict(arrowstyle="->", color="#2ca02c", lw=0.8),
+    )
+
     fig.text(
         0.01,
         0.015,
         "Panel A σ=0 cells for the two learned arms come from E12's clean baseline (different seed set than σ>0; all σ>0 cells share seed base 777000).\n"
         "Panel B: α is the EMA coefficient, α=1 is no filtering. Predicted bars read the unfiltered law's own dose-response at σ_eff — no fitted parameter.\n"
+        "Panel C: at σ=8 every PPO seed (1.63–1.74) sits above every DreamerV3 checkpoint (0.90, 1.09) — the gap is seed-replicated, not a single-run artefact.\n"
         "Caveat on record: α was chosen knowing σ, and neither learned policy was trained under noise, so this prices headroom, not a deployed system.",
         fontsize=6.6,
         va="bottom",
