@@ -60,21 +60,79 @@ class PPOPolicy:
     puts it far outside its training distribution and it scores ~0. Treat a
     missing `vecnorm` for a normalised run as a corrupt checkpoint, not as a
     default.
+
+    MEMORY. Two optional mechanisms, both off by default so every existing
+    checkpoint loads unchanged:
+
+    `frame_stack > 1` replays SB3's VecFrameStack at eval time. It must match
+    byte-for-byte or the policy sees a permuted input vector, so the layout is
+    copied from StackedObservations (SB3 2.9.2): stack on the LAST axis, newest
+    frame at the END, zero-filled before the first n_stack steps of an episode.
+
+    `recurrent=True` carries an LSTM hidden state across the episode
+    (sb3_contrib RecurrentPPO) and flags the first step as an episode start so
+    the state is zeroed per episode rather than bleeding across episodes.
+
+    WHY EITHER EXISTS. The campaign's remaining open question is whether
+    DreamerV3's recurrent latent state buys robustness under partial or noisy
+    observation. Comparing a recurrent world model against a FEED-FORWARD PPO
+    confounds "model-based" with "has memory at all" -- any Dreamer win could
+    be bought by recurrence alone, which is one `sb3_contrib` import away and
+    nothing to do with learning a world model. These are the controls that
+    separate the two.
     """
 
-    def __init__(self, model, vecnorm=None) -> None:
+    def __init__(self, model, vecnorm=None, frame_stack: int = 1,
+                 recurrent: bool = False) -> None:
         self.model = model
         # normalize_obs() is read-only: VecNormalize only updates its running
         # stats inside step(), which eval never calls. So reusing it here cannot
         # leak eval observations into the statistics.
         self.vecnorm = vecnorm
+        self.frame_stack = max(1, int(frame_stack))
+        self.recurrent = bool(recurrent)
+        self._stack: dict[str, np.ndarray] | None = None
+        self._lstm_state = None
+        self._episode_start = True
 
     def reset(self) -> None:
-        pass  # PPO's MLP policy is stateless
+        # A stateless MLP has nothing to reset; a stacked or recurrent policy
+        # does, and forgetting it would leak the tail of the previous episode
+        # into the first steps of the next one (which inflates or deflates the
+        # score depending on luck, silently).
+        self._stack = None
+        self._lstm_state = None
+        self._episode_start = True
+
+    def _stacked(self, obs: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
+        if self._stack is None:
+            # Zero-initialised, exactly like StackedObservations.reset().
+            self._stack = {k: np.zeros(v.shape[:-1] + (v.shape[-1] * self.frame_stack,),
+                                       dtype=v.dtype)
+                           for k, v in obs.items()}
+        out = {}
+        for k, v in obs.items():
+            d = v.shape[-1]
+            rolled = np.roll(self._stack[k], -d, axis=-1)
+            rolled[..., -d:] = v
+            self._stack[k] = rolled
+            out[k] = rolled
+        return out
 
     def act(self, obs: dict[str, np.ndarray]) -> np.ndarray:
         if self.vecnorm is not None:
             obs = self.vecnorm.normalize_obs(obs)
+        # Order matters and matches training: raw -> VecNormalize -> VecFrameStack.
+        # Normalising first keeps obs_rms shaped like the RAW observation, so a
+        # frame-stacked run's statistics stay comparable to every other run's.
+        if self.frame_stack > 1:
+            obs = self._stacked(obs)
+        if self.recurrent:
+            action, self._lstm_state = self.model.predict(
+                obs, state=self._lstm_state,
+                episode_start=np.array([self._episode_start]), deterministic=True)
+            self._episode_start = False
+            return action
         action, _ = self.model.predict(obs, deterministic=True)
         return action
 
@@ -93,24 +151,38 @@ def load_ppo_policy(checkpoint_path: str, device: str = "cpu",
     Runs trained before the stats were persisted are unrecoverable: the
     statistics only ever existed in the training process's memory.
     """
-    from stable_baselines3 import PPO
-
     ckpt = Path(checkpoint_path)
-    model = PPO.load(str(ckpt), device=device)
+
+    # The wrapper stack and the policy class are properties of the RUN, not of
+    # the call site: a frame-stacked checkpoint evaluated unstacked (or an LSTM
+    # checkpoint loaded as a plain MLP) fails in the same silent way a missing
+    # VecNormalize does -- a valid-looking policy that scores near zero and
+    # reads as a bad method. So all three are read off the run's own config.
+    # run_dir/checkpoints/<tag>.zip -> run_dir/config.yaml
+    cfg = ckpt.parent.parent / "config.yaml"
+    hp: dict = {}
+    if cfg.exists():
+        import yaml
+        with cfg.open() as fh:
+            d = yaml.safe_load(fh) or {}
+        # `config.yaml` has algo: "ppo" (a string) and the knobs under
+        # algo_hyperparams, so guard the type rather than falling back to d["algo"].
+        _hp = d.get("algo_hyperparams")
+        hp = _hp if isinstance(_hp, dict) else {}
+
+    frame_stack = int(hp.get("frame_stack", 1) or 1)
+    recurrent = bool(hp.get("recurrent", False))
+
+    if recurrent:
+        from sb3_contrib import RecurrentPPO
+        model = RecurrentPPO.load(str(ckpt), device=device)
+    else:
+        from stable_baselines3 import PPO
+        model = PPO.load(str(ckpt), device=device)
 
     stats = ckpt.with_name(f"{ckpt.stem}_vecnormalize.pkl")
     if require_vecnormalize is None:
-        # run_dir/checkpoints/<tag>.zip -> run_dir/config.yaml
-        cfg = ckpt.parent.parent / "config.yaml"
-        require_vecnormalize = False
-        if cfg.exists():
-            import yaml
-            with cfg.open() as fh:
-                d = yaml.safe_load(fh) or {}
-            # `config.yaml` has algo: "ppo" (a string) and the knobs under
-            # algo_hyperparams, so guard the type rather than falling back to d["algo"].
-            hp = d.get("algo_hyperparams")
-            require_vecnormalize = bool(hp.get("vecnormalize", False)) if isinstance(hp, dict) else False
+        require_vecnormalize = bool(hp.get("vecnormalize", False))
 
     if stats.exists():
         # NOT VecNormalize.load(): in SB3 2.9.2 it calls set_venv() unconditionally
@@ -119,7 +191,8 @@ def load_ppo_policy(checkpoint_path: str, device: str = "cpu",
         # so unpickling the object directly is both sufficient and venv-free.
         import pickle
         with stats.open("rb") as fh:
-            return PPOPolicy(model, pickle.load(fh))
+            return PPOPolicy(model, pickle.load(fh), frame_stack=frame_stack,
+                             recurrent=recurrent)
     if require_vecnormalize:
         raise FileNotFoundError(
             f"{ckpt} was trained with VecNormalize but {stats.name} is missing, so the "
@@ -128,7 +201,7 @@ def load_ppo_policy(checkpoint_path: str, device: str = "cpu",
             f"stats were persisted cannot be recovered — retrain, or evaluate inside "
             f"the training process."
         )
-    return PPOPolicy(model, None)
+    return PPOPolicy(model, None, frame_stack=frame_stack, recurrent=recurrent)
 
 
 class DreamerPolicy:

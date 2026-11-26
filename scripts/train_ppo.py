@@ -48,6 +48,7 @@ from scripts.ppo_vs_dreamer.artifact_io import (
 from scripts.ppo_vs_dreamer.eval_common import (
     TRAJECTORY_EPISODES_DEFAULT,
     TRAJECTORY_SEED_BASE,
+    PPOPolicy,
     build_chase_env,
     collect_trajectory,
     run_eval_set,
@@ -283,6 +284,24 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
                         "CHANGES THE REWARD -> separately-labelled result, not comparable to the "
                         "E6 headline. Eval always scores the true task reward.")
     p.add_argument("--net-arch", default="256,256", help="Comma-separated hidden sizes, shared by pi and vf heads.")
+    # --- memory: the controls that separate "model-based" from "has memory" ---
+    # DreamerV3 carries a recurrent latent state; the PPO baseline above is
+    # feed-forward. So any DreamerV3 advantage under noisy or partial
+    # observation is confounded: it could be bought by recurrence alone rather
+    # than by learning a world model. These two flags are the cheap controls.
+    # Both default to OFF so the whole existing result set stays unchanged.
+    p.add_argument("--frame-stack", type=int, default=1,
+                    help="Stack the last N observations (SB3 VecFrameStack). Gives a "
+                         "feed-forward policy a finite memory window -- enough to "
+                         "average over observation noise or to infer target velocity "
+                         "from positions -- with no change of algorithm. Applied AFTER "
+                         "VecNormalize so obs_rms stays shaped like the raw obs.")
+    p.add_argument("--recurrent", action="store_true",
+                    help="Train sb3_contrib RecurrentPPO (LSTM) instead of PPO. The "
+                         "architectural control: unbounded memory, still model-free.")
+    p.add_argument("--lstm-hidden-size", type=int, default=256,
+                    help="--recurrent only. 256 keeps the LSTM parameter count in the "
+                         "same order as the 256,256 MLP it replaces.")
     p.add_argument("--eval-frac", type=float, default=0.05, help="Run the fixed held-out eval every this fraction of total_steps.")
     p.add_argument("--eval-episodes", type=int, default=100)
     p.add_argument("--checkpoint-frac", type=float, default=0.10)
@@ -427,7 +446,8 @@ class ArtifactCallback:
             self.vecnorm.save(str(self.paths.checkpoints_dir / f"{tag}_vecnormalize.pkl"))
 
     def _run_eval(self, model, ts: int, is_final: bool = False) -> None:
-        policy = SB3Policy(model, self.vecnorm)
+        policy = SB3Policy(model, self.vecnorm, frame_stack=self.args.frame_stack,
+                           recurrent=self.args.recurrent)
         t_eval0 = time.time()
         print(f"[eval] running {self.args.eval_episodes}-episode fixed eval @ env_steps={ts} ...", flush=True)
         aggregate, results = run_eval_set(self._eval_env, policy, episodes=self.args.eval_episodes, dt=self._eval_dt)
@@ -443,7 +463,8 @@ class ArtifactCallback:
             self._save_checkpoint(model, "best")
 
     def _save_trajectories(self, model) -> None:
-        policy = SB3Policy(model, self.vecnorm)
+        policy = SB3Policy(model, self.vecnorm, frame_stack=self.args.frame_stack,
+                           recurrent=self.args.recurrent)
         for i in range(TRAJECTORY_EPISODES_DEFAULT):
             seed = TRAJECTORY_SEED_BASE + i
             traj = collect_trajectory(self._eval_env, policy, seed=seed)
@@ -451,24 +472,12 @@ class ArtifactCallback:
         print(f"[trajectories] saved {TRAJECTORY_EPISODES_DEFAULT} episodes to {self.paths.trajectories_dir}", flush=True)
 
 
-class SB3Policy:
-    """Adapts an SB3 model to the eval_common.Policy interface (deterministic)."""
-
-    def __init__(self, model, vecnorm=None) -> None:
-        self.model = model
-        # VecNormalize statistics from TRAINING. normalize_obs() is read-only —
-        # the running stats are only updated inside VecNormalize.step(), so
-        # evaluation can never leak into them.
-        self.vecnorm = vecnorm
-
-    def reset(self) -> None:
-        pass  # PPO's MLP policy is stateless (no recurrent state to reset)
-
-    def act(self, obs: dict[str, np.ndarray]) -> np.ndarray:
-        if self.vecnorm is not None:
-            obs = self.vecnorm.normalize_obs(obs)
-        action, _ = self.model.predict(obs, deterministic=True)
-        return action
+# The in-loop eval adapter IS the external one (eval_common.PPOPolicy), not a
+# copy of it. They were separate implementations until frame-stacking and the
+# LSTM arrived: at that point two copies means the training-time number and the
+# independently verified number can quietly measure different policies, and
+# E11's whole value is that those two numbers agree. One class, one behaviour.
+SB3Policy = PPOPolicy
 
 
 def build_sb3_callback(artifact_cb: ArtifactCallback):
@@ -562,6 +571,11 @@ def main() -> None:
             "use_sde": args.use_sde,
             "sde_sample_freq": args.sde_sample_freq,
             "vecnormalize": args.vecnormalize,
+            # Read back by eval_common.load_ppo_policy to rebuild the exact
+            # wrapper stack / policy class outside this process.
+            "frame_stack": args.frame_stack,
+            "recurrent": args.recurrent,
+            "lstm_hidden_size": args.lstm_hidden_size if args.recurrent else None,
             "action_repeat": args.action_repeat,
             "closing_speed_coef": args.closing_speed_coef,
             "proximity_coef": args.proximity_coef,
@@ -572,7 +586,6 @@ def main() -> None:
     }
     write_config_yaml(paths, config)
 
-    from stable_baselines3 import PPO
     from stable_baselines3.common.logger import configure
 
     vec_env = make_train_vecenv(args.config_path, args.seed, args.num_envs, args.vecenv,
@@ -588,13 +601,35 @@ def main() -> None:
         vec_env = VecNormalize(vec_env, norm_obs=True, norm_reward=True, clip_obs=10.0)
         vecnorm = vec_env
 
+    # VecFrameStack goes OUTSIDE VecNormalize, so the running statistics are
+    # still computed over the raw 15-dim observation rather than over an
+    # N x 15 vector whose older slots are zero-padded at episode starts (which
+    # would bias the mean of every dimension toward zero by 1/N and make this
+    # run's obs_rms incomparable to every other run's). It also keeps the saved
+    # vecnormalize.pkl loadable by the unstacked eval path.
+    if args.frame_stack > 1:
+        from stable_baselines3.common.vec_env import VecFrameStack
+        vec_env = VecFrameStack(vec_env, n_stack=args.frame_stack)
+
     lr = args.learning_rate
     if args.lr_schedule == "linear":
         _lr0 = float(args.learning_rate)
         lr = lambda progress_remaining: progress_remaining * _lr0
 
-    model = PPO(
-        "MultiInputPolicy",
+    policy_kwargs: dict[str, Any] = {"net_arch": {"pi": net_arch, "vf": net_arch}}
+    if args.recurrent:
+        # RecurrentPPO shares PPO's entire hyperparameter surface, so the arm is
+        # a drop-in swap of the policy class and nothing else -- which is what
+        # makes it a usable control rather than a second tuning problem.
+        from sb3_contrib import RecurrentPPO as _Algo
+        policy_name = "MultiInputLstmPolicy"
+        policy_kwargs["lstm_hidden_size"] = args.lstm_hidden_size
+    else:
+        from stable_baselines3 import PPO as _Algo
+        policy_name = "MultiInputPolicy"
+
+    model = _Algo(
+        policy_name,
         vec_env,
         learning_rate=lr,
         n_steps=args.n_steps,
@@ -609,7 +644,7 @@ def main() -> None:
         use_sde=args.use_sde,
         sde_sample_freq=args.sde_sample_freq,
         target_kl=args.target_kl,
-        policy_kwargs={"net_arch": {"pi": net_arch, "vf": net_arch}},
+        policy_kwargs=policy_kwargs,
         seed=args.seed,
         device=args.device,
         verbose=0,
