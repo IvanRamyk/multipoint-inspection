@@ -204,3 +204,16 @@ Hardware asymmetry runs in Dreamer's favour, so PPO's wall-clock win is a conser
 Break-even (matched criteria): Dreamer only wins wall-clock once ONE env step costs > 76 ms of real time. This sim is ~2.4 ms (31x below). A real drone at 30 Hz is 33 ms -- STILL below. So sample efficiency does not convert into fewer hours here even on real hardware; its real value is the NON-time cost of a sample (batteries, airframes, crashes, human supervision). The criterion matters enormously: the flattering criterion drops break-even to 11 ms and would flip the real-drone verdict to Dreamer. Matched is reported as primary for exactly that reason.
 
 Also found: Dreamer touches 90% at 64k but then oscillates 72-100% and only stabilises at 326k. PPO arrives late (0.98-1.35M) and stays. Early-but-unstable vs late-but-monotone is a real difference the single-number comparison hides.
+- `2026-11-26T18:38:43Z` E12 RETRACTED. The noise-robustness result -- the campaign only method-level win for DreamerV3 -- was my own harness artifact.
+
+Cause. The chase state vector is [0:3] drone pos | [3:6] drone vel | [6:9] wind | [9:12] target rel pos | [12:15] target vel, and wind is identically zero because chase_pursuit_big_v3 has wind_enabled false. PerturbedEnv added noise to ALL 15 dims. PPO is evaluated behind VecNormalize, whose obs_rms std for the wind dims is 1e-4, so sigma=0.05 m arrived at the policy as 498 normalized units, clipped to the clip_obs=10 rail with a random sign every step: three inputs pinned to a value never seen in training. That is an out-of-distribution input, not sensor noise. DreamerV3 has no VecNormalize, so the same perturbation reached it as a harmless 0.05 in physical units. The comparison was unfair in Dreamer favour.
+
+The curve shape was the tell and I should have read it immediately: PPO fell 100% -> 36% at sigma=0.05 (4% of the 1.2 m catch radius) and then stayed flat 26-36% through sigma=1.0. A physical quantity cannot do that; a saturated channel can, because it cannot saturate further. I had the dose-response data in hand and still wrote the result up as mechanism before looking at its shape.
+
+Verification: with noise on dims 9-11 only, the same PPO checkpoint scores 100% at sigma=0.5 (10 eps) where the old harness said 34%.
+
+Fix: --obs-noise-dims with presets target_pos (9-11, default) / target (9-14) / own (0-5) / all (legacy artifact, opt-in) / explicit list. The dims now appear in scenario_tag so the artifact and the real experiment cannot be confused in the artifact tree.
+
+Still valid from E12: evasive (PPO 100%, Dreamer 99%) and latency-3 (PPO 100%, Dreamer 99%) involve no noise. Those stand.
+
+Relaunched as E12b under results/ppo_vs_dreamer/robust2/: sigma in {1,2,4,8} m on target_pos for both algos, 100 eps, seed base 777000. sigma=0.5 is already known to be a no-op for PPO, so the sweep starts where the perturbation is comparable to the catch radius.

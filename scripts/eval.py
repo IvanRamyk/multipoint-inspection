@@ -22,7 +22,32 @@ Observation perturbations (applied to the pursuer's own `state` vector only —
 the target's true position/reward/catch logic are unaffected, matching how
 target_position_noise works in envs/core/config.py):
   --obs-noise-std   i.i.d. Gaussian noise (meters or m/s) added every step
+  --obs-noise-dims  WHICH state dimensions the noise goes into (see below)
   --obs-latency-steps   feed the policy an observation from N steps ago
+
+--obs-noise-dims EXISTS BECAUSE `all` SILENTLY MEASURED THE WRONG THING.
+The chase `state` vector is
+    [0:3] drone pos | [3:6] drone vel | [6:9] wind | [9:12] target rel pos | [12:15] target vel
+and `wind` is identically zero whenever wind_enabled is false — which it is in
+chase_pursuit_big_v3. PPO is evaluated behind VecNormalize, whose obs_rms for
+those three dims therefore has std = 1e-4. So sigma = 0.05 m of noise on the
+wind channel arrives at the policy as 498 normalized units, clipped to the
+clip_obs=10 rail, with a random sign every step: three inputs pinned to a
+value the policy never once saw in training. That is an out-of-distribution
+input, not sensor noise. It explains the measured curve exactly — PPO fell
+from 100% to 36% at sigma=0.05 (4% of the catch radius!) and then stayed flat
+to sigma=1.0, because a saturated channel cannot saturate further.
+DreamerV3 has no VecNormalize, so the same perturbation reached it as a
+harmless 0.05 in physical units. The comparison was unfair in Dreamer's
+favour, and `all` is kept only to reproduce that artifact on demand.
+
+Presets (noise is applied BEFORE latency, on the chosen dims only):
+  target_pos  dims 9-11  — what a real perception stack is actually noisy
+              about, and the only preset the robustness claim should use
+  target      dims 9-14  — position and velocity estimate
+  own         dims 0-5   — the pursuer's own state estimate (IMU/GPS)
+  all         every dim (legacy; includes the degenerate wind channel)
+  "9,10,11"   explicit comma-separated list
 
 Usage:
     ./venv/bin/python scripts/eval.py --checkpoint results/ppo_vs_dreamer/runs/ppo/1/checkpoints/final.zip \
@@ -122,18 +147,37 @@ class PerturbedEnv(gym.Wrapper):
     gym.Wrapper's default __getattr__, so eval_common's run_episode /
     collect_trajectory work unmodified."""
 
-    def __init__(self, env: gym.Env, noise_std: float, latency_steps: int, rng: np.random.Generator):
+    NOISE_PRESETS = {
+        "target_pos": (9, 10, 11),
+        "target": (9, 10, 11, 12, 13, 14),
+        "own": (0, 1, 2, 3, 4, 5),
+        "all": None,  # None = every dimension (legacy; see module docstring)
+    }
+
+    def __init__(self, env: gym.Env, noise_std: float, latency_steps: int,
+                 rng: np.random.Generator, noise_dims: str = "target_pos"):
         super().__init__(env)
         self.noise_std = noise_std
         self.latency_steps = latency_steps
         self._rng = rng
+        self.noise_dims_spec = noise_dims
+        if noise_dims in self.NOISE_PRESETS:
+            dims = self.NOISE_PRESETS[noise_dims]
+        else:
+            dims = tuple(int(x) for x in noise_dims.split(",") if x.strip() != "")
+        self._dims = np.asarray(dims, dtype=int) if dims is not None else None
         self._buffer: deque = deque(maxlen=max(1, latency_steps + 1))
 
     def _perturb(self, obs: dict) -> dict:
         obs = dict(obs)
         state = obs["state"].copy()
         if self.noise_std > 0.0:
-            state = state + self._rng.normal(0.0, self.noise_std, size=state.shape).astype(np.float32)
+            if self._dims is None:
+                state = state + self._rng.normal(
+                    0.0, self.noise_std, size=state.shape).astype(np.float32)
+            else:
+                state[self._dims] += self._rng.normal(
+                    0.0, self.noise_std, size=self._dims.shape).astype(np.float32)
         obs["state"] = state
         self._buffer.append(obs)
         return self._buffer[0] if len(self._buffer) == self._buffer.maxlen else self._buffer[-1]
@@ -149,11 +193,13 @@ class PerturbedEnv(gym.Wrapper):
 
 
 def build_eval_env(config_path: str, target_behavior: str, noise_std: float,
-                    latency_steps: int, seed_for_noise: int) -> gym.Env:
+                    latency_steps: int, seed_for_noise: int,
+                    noise_dims: str = "target_pos") -> gym.Env:
     cfg = EnvConfig.from_yaml(config_path)
     env = GeneralizationChaseEnv(config=cfg, target_behavior=target_behavior)
     if noise_std > 0.0 or latency_steps > 0:
-        env = PerturbedEnv(env, noise_std, latency_steps, np.random.default_rng(seed_for_noise))
+        env = PerturbedEnv(env, noise_std, latency_steps,
+                           np.random.default_rng(seed_for_noise), noise_dims)
     return env
 
 
@@ -177,6 +223,12 @@ def main() -> None:
     ap.add_argument("--config-path", default="configs/target/chase_pursuit_big_v3.yaml")
     ap.add_argument("--target-behavior", choices=TARGET_BEHAVIORS, default="waypoints")
     ap.add_argument("--obs-noise-std", type=float, default=0.0)
+    # Default is target_pos, NOT the legacy `all`: `all` includes the degenerate
+    # wind channel and measures VecNormalize saturation rather than robustness
+    # (see module docstring). A wrong default here produced a whole invalid
+    # experiment, so the safe option is the default and the artifact is opt-in.
+    ap.add_argument("--obs-noise-dims", default="target_pos",
+                    help="target_pos | target | own | all | comma-separated dim list")
     ap.add_argument("--obs-latency-steps", type=int, default=0)
     ap.add_argument("--episodes", type=int, default=100)
     ap.add_argument("--seed-base", type=int, default=EVAL_SEED_BASE)
@@ -187,15 +239,18 @@ def main() -> None:
 
     policy, algo = load_policy(args.checkpoint, args.algo, args.device, args.dreamer_run_config)
 
-    scenario_tag = (f"tb-{args.target_behavior}_noise-{args.obs_noise_std}_"
-                     f"lat-{args.obs_latency_steps}")
+    # The dims go in the tag: two runs with the same sigma but different dims
+    # are different experiments, and one of them is the known artifact.
+    scenario_tag = (f"tb-{args.target_behavior}_noise-{args.obs_noise_std}"
+                     f"@{args.obs_noise_dims}_lat-{args.obs_latency_steps}")
     out_dir = Path(args.out_dir) if args.out_dir else Path(
         f"results/ppo_vs_dreamer/generalization/{algo}/{scenario_tag}"
     )
     out_dir.mkdir(parents=True, exist_ok=True)
 
     env = build_eval_env(args.config_path, args.target_behavior, args.obs_noise_std,
-                          args.obs_latency_steps, seed_for_noise=args.seed_base)
+                          args.obs_latency_steps, seed_for_noise=args.seed_base,
+                          noise_dims=args.obs_noise_dims)
 
     inference_times: list[float] = []
     orig_act = policy.act
