@@ -51,25 +51,79 @@ def build_chase_env(config_path: str) -> DroneChaseEnv:
 
 
 class PPOPolicy:
-    """Wraps a loaded stable-baselines3 model behind the shared Policy interface."""
+    """Wraps a loaded stable-baselines3 model behind the shared Policy interface.
 
-    def __init__(self, model) -> None:
+    `vecnorm` carries the observation statistics the policy was TRAINED with. It
+    is not optional bookkeeping: a policy trained under VecNormalize has only
+    ever seen whitened observations, and this env's raw `state` vector mixes
+    absolute positions up to +-55 m with velocities, so handing it raw values
+    puts it far outside its training distribution and it scores ~0. Treat a
+    missing `vecnorm` for a normalised run as a corrupt checkpoint, not as a
+    default.
+    """
+
+    def __init__(self, model, vecnorm=None) -> None:
         self.model = model
+        # normalize_obs() is read-only: VecNormalize only updates its running
+        # stats inside step(), which eval never calls. So reusing it here cannot
+        # leak eval observations into the statistics.
+        self.vecnorm = vecnorm
 
     def reset(self) -> None:
         pass  # PPO's MLP policy is stateless
 
     def act(self, obs: dict[str, np.ndarray]) -> np.ndarray:
+        if self.vecnorm is not None:
+            obs = self.vecnorm.normalize_obs(obs)
         action, _ = self.model.predict(obs, deterministic=True)
         return action
 
 
-def load_ppo_policy(checkpoint_path: str, device: str = "cpu") -> "PPOPolicy":
-    """Load a stable-baselines3 PPO checkpoint (checkpoints/*.zip)."""
+def load_ppo_policy(checkpoint_path: str, device: str = "cpu",
+                    require_vecnormalize: bool | None = None) -> "PPOPolicy":
+    """Load an SB3 PPO checkpoint together with its VecNormalize statistics.
+
+    Looks for `<tag>_vecnormalize.pkl` beside `<tag>.zip` (written by
+    train_ppo.py::_save_checkpoint). Whether normalisation is REQUIRED is read
+    from the run's own `config.yaml` (`algo.vecnormalize`), so a run that
+    trained without it still loads cleanly.
+
+    Raises if the run needs statistics that are not on disk, rather than
+    returning a policy that will quietly score ~0 and look like a bad result.
+    Runs trained before the stats were persisted are unrecoverable: the
+    statistics only ever existed in the training process's memory.
+    """
     from stable_baselines3 import PPO
 
-    model = PPO.load(checkpoint_path, device=device)
-    return PPOPolicy(model)
+    ckpt = Path(checkpoint_path)
+    model = PPO.load(str(ckpt), device=device)
+
+    stats = ckpt.with_name(f"{ckpt.stem}_vecnormalize.pkl")
+    if require_vecnormalize is None:
+        # run_dir/checkpoints/<tag>.zip -> run_dir/config.yaml
+        cfg = ckpt.parent.parent / "config.yaml"
+        require_vecnormalize = False
+        if cfg.exists():
+            import yaml
+            with cfg.open() as fh:
+                d = yaml.safe_load(fh) or {}
+            # `config.yaml` has algo: "ppo" (a string) and the knobs under
+            # algo_hyperparams, so guard the type rather than falling back to d["algo"].
+            hp = d.get("algo_hyperparams")
+            require_vecnormalize = bool(hp.get("vecnormalize", False)) if isinstance(hp, dict) else False
+
+    if stats.exists():
+        from stable_baselines3.common.vec_env import VecNormalize
+        return PPOPolicy(model, VecNormalize.load(str(stats), venv=None))
+    if require_vecnormalize:
+        raise FileNotFoundError(
+            f"{ckpt} was trained with VecNormalize but {stats.name} is missing, so the "
+            f"observation statistics it needs do not exist. Evaluating it without them "
+            f"silently yields ~0% and looks like a bad policy. Runs from before these "
+            f"stats were persisted cannot be recovered — retrain, or evaluate inside "
+            f"the training process."
+        )
+    return PPOPolicy(model, None)
 
 
 class DreamerPolicy:

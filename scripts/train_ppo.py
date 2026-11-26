@@ -411,6 +411,20 @@ class ArtifactCallback:
 
     def _save_checkpoint(self, model, tag: str) -> None:
         model.save(str(self.paths.checkpoints_dir / tag))
+        # Save the VecNormalize statistics NEXT TO every checkpoint, under the
+        # checkpoint's own name. Without this the .zip is worthless outside this
+        # process: with --vecnormalize the policy was trained on normalised
+        # observations, so feeding it raw ones (absolute positions up to +-55 m)
+        # puts it far outside its training distribution and it scores ~0. The
+        # training-time eval looked fine only because it reuses the live
+        # `self.vecnorm` from memory -- so a 99% checkpoint could not be
+        # re-evaluated, deployed, or independently verified after the process
+        # exited, and `scripts/eval.py` would have silently scored it
+        # un-normalised and reported the result as real. Per-tag rather than one
+        # shared file because obs_rms keeps drifting: `best` must be paired with
+        # the statistics that were live when it was the best.
+        if self.vecnorm is not None:
+            self.vecnorm.save(str(self.paths.checkpoints_dir / f"{tag}_vecnormalize.pkl"))
 
     def _run_eval(self, model, ts: int, is_final: bool = False) -> None:
         policy = SB3Policy(model, self.vecnorm)
