@@ -126,3 +126,25 @@ from the winner at this step count. Lesson 10 nearly claimed a fifth victim.
 E9b updated: rep1_purev3 shares rep1's net exactly, so 97.0% sits on the
 70,662-flown-param row. The 'Dreamer buys 23 points with 63x params' reading was
 a curriculum artefact; real gap ~2 points, inside the noise floor.
+- `2026-11-26T12:26:06Z` E10: PPO hits 100% -- it was the learning-rate schedule.
+
+purev3_lrdecay s1 (purev3 + --lr-schedule linear) finished 1.5M at 100% capture,
+0% crash, 0% timeout, 11.0s mean catch, climbing monotonically to the last eval
+(89->94->91->99->100). purev3_prox s1 (sharpened potential, constant LR) peaked
+97% @1.35M then decayed to 79%.
+
+The decay is the real finding. Every constant-LR PPO arm here gives back points
+late (match_tot 83->70, rep1 oscillating, purev3 wobbling); E9 wrote that down as
+a property of PPO. It is an artefact of never enabling the standard setting.
+
+BOTH arms were ~1 minute from being killed this cycle as pathological (lrdecay 3%
+@450k/63% crash, prox 1% @375k/95% crash). Saved only by checking purev3 s3's
+curve at the same step: it FINISHED at 95% having crashed 99% of episodes at
+225k. Entries 5-6 of lesson 10's table.
+
+Caveats: n=1, and lrdecay s1 is pre-VecNormalize-fix so this 100% can never be
+independently verified -- the worst checkpoint in the campaign to lose stats for.
+Launched lrdecay s2 (98520) and s3 (98533) on fixed code.
+
+Standings: lrdecay 100% (n=1) > purev3 97.0+/-3% (n=2) > match_pol 80% (n=1) >
+prox 79% (n=1) > match_tot 70% (n=1).
