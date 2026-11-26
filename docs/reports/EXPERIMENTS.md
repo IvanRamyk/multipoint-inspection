@@ -812,14 +812,27 @@ entire trainable footprint (+1%) performs worse. What DreamerV3's extra paramete
 capacity, it is the world model — which is the method under test. See **E9b** for the sharper
 version of the human's question (match the *deployment* requirement rather than the checkpoint).
 
-**Caveat.** Both matched arms are n=1 (a second `match_pol` seed is running). The neutrality
-conclusion rests on 80% sitting inside the baseline's ±9% band — a statement about overlap, not
-equality — and on the fact that the campaign's **best** result came from its **smallest** network.
-Note also that both matched arms were trained *with* the spawn curriculum (they were launched
-before E8 established it was harmful), so they are matched to each other and to `rep1`, but not to
-the 97% `purev3` recipe. That does not threaten the neutrality reading — capacity varied 70× while
-the task-side change moved the result far more — but a clean parameter sweep on top of the `purev3`
-recipe has not been run, and the honest version of this entry says so.
+**Caveat.** `match_pol` is now **n=2 and tightens rather than widens: 78.5% ± 2%** (s1 80%, s2 77%),
+so the arm itself is well determined — it is the *comparison* that is not. Two problems, the second
+of which was invisible when this entry was written:
+
+1. Both matched arms trained *with* the spawn curriculum (they were launched before E8 established
+   it was harmful), so they are matched to each other and to `rep1`, but **not** to the 97%
+   `purev3` recipe. A clean parameter sweep on top of `purev3` had not been run.
+2. **E10 confounds the capacity reading with the optimiser.** Both matched arms finish on a
+   constant LR with a **20% crash rate** — and E10 showed that late-training give-back is precisely
+   what a constant LR does on this task (`prox` decayed 97% → 79% from the same cause, and
+   `match_tot`'s own 83% → 70% curve is the identical shape). So "the 15× bigger network scores 20
+   points lower" may really be "a bigger network has more room to oscillate when the step size
+   never shrinks", which is a claim about optimisation, not about capacity.
+
+**Status of the verdict: provisional, pending `match_pol_lrdecay`.** The clean test is the matched
+1024,1024 net on the `purev3` config *with* `--lr-schedule linear`, so that **only `net_arch`**
+separates it from the 100% arm; launched as `./launch_match.sh matchlr`. If it also reaches ~100%,
+capacity is genuinely neutral and both this entry's numbers and `match_tot`'s degradation were LR
+artefacts all along. If it plateaus near 78%, the capacity claim stands on its own. Until then the
+honest statement is narrower than the one above: *at a constant learning rate*, a 15× wider policy
+does not help and a 70× wider one hurts.
 
 ### E9b — the better framing: match the *deployment* requirement, not the checkpoint
 
