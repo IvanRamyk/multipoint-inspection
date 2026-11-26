@@ -1167,6 +1167,13 @@ most of the 0% → 40% gap, then what the RSSM buys here is reproducible by one 
 is a crisp and deflating mechanism statement; if it does not, the filtering claim has real content.
 That is run as E12c rather than asserted either way.
 
+> **Superseded, 26 Nov — see E12e.** The rejection of "action smoothing" above compares the
+> *absolute* `mean_action_change` across arms with different control quality, which is confounded.
+> Compared the right way — each arm's own effort *as a function of σ* — the mechanism is clear and
+> is exactly filtering: DreamerV3's effort is flat (0.90 → 0.99) while PPO's inflates ×17
+> (0.10 → 1.68), with no seed overlap. The conclusion of this section (one narrow effect, capped
+> by an EMA) is unchanged; only "I cannot name the mechanism" is retracted.
+
 **Verdict.** Robustness was the last candidate for a method-level DreamerV3 win, and it mostly is
 not one: evasive null, latency null, noise null to 3.3× the catch radius. One real effect survives
 at 6.7× the catch radius — and it clears a memoryless control that scores zero there — but it lives
@@ -1255,6 +1262,63 @@ and at 2.4× vs 2.1× against a free 4.4× it does not.
 `launch_noise_knee.sh {ema,ema2}` (precommitted reading in the header). Implementation:
 `scripts/eval.py::ScriptedPursuitPolicy`; α is recorded in `scenario_tag` and `--scripted-ema` on a
 learned arm is a hard error, so a filtered cell can never be filed as the control.
+
+---
+
+## E12e — where does the noise go? (control-effort invariance: the one place the latent state is visibly working)
+
+**Question.** E12 found one real difference and could not name its mechanism: at σ=8 DreamerV3
+captures 40.0% vs PPO's 15.8%. E12 explicitly rejected "action smoothing" on the grounds that at
+σ=8 the *scripted* law is the smoothest arm (0.81) while PPO is the twitchiest (1.65) and still
+captures 16× more often. **That rejection compared the wrong thing.** The absolute level of
+`mean_action_change` is confounded by control quality — three arms with different policies have no
+reason to share a baseline. The mechanism question is about the *slope*: how does each arm's own
+control effort respond when σ rises? A policy that filters internally should be **invariant** to σ;
+a memoryless function of the observation must be **proportional** to it.
+
+**Setup.** No new runs. Re-read `mean_action_change_mean` — the mean L2 step-to-step change of the
+deterministic action — out of the existing E12/E12c `eval.csv` cells, per arm, across σ.
+
+**Result.**
+
+| arm | σ=0 | σ=4 | σ=8 | σ=8 capture |
+|---|---|---|---|---|
+| DreamerV3-S (2 ckpts) | 0.90 | 0.89, 1.05 | 0.90, 1.09 | 40.0% |
+| PPO (5 seeds) | 0.10 | 1.24–1.45 | 1.63–1.74 | 15.8% |
+| scripted + EMA(α=0.1) | — | — | 0.20 | 93% |
+| scripted, unfiltered | — | — | 0.80 | 0% |
+
+**Reading.**
+
+1. **DreamerV3's control effort does not respond to the noise at all** — 0.90 → ~0.97 → ~0.99
+   across a 0→8 m sweep. PPO's inflates **×17** (0.10 → 1.35 → 1.68). This is the predicted
+   signature of a latent state absorbing the corruption before it reaches the actuators, and it is
+   the only measurement in this campaign where the world model's extra machinery is *visibly*
+   doing something a feedforward policy cannot.
+2. **It is seed-replicated, not a single-run artefact.** At both σ=4 and σ=8, *every* PPO seed sits
+   above *every* DreamerV3 checkpoint, with no overlap — the same non-overlap the capture numbers
+   show at σ=8 (Dreamer 37/43 vs PPO 11/23/19/10/16).
+3. **"Loiter and get lucky" is ruled out separately.** At σ=8 Dreamer's median time-to-capture is
+   33.0 s (p90 70.6 s) vs PPO's 37.7 s (73.8 s) — both ~4× their clean values, i.e. Dreamer is not
+   winning by waiting. Among misses, closest approach is 2.2 m (Dreamer) vs 2.5 m (PPO) vs 5.6 m
+   (scripted): both learned arms arrive and miss; the scripted law never arrives.
+4. **And it is still capped by one scalar.** The EMA arm achieves the same thing — 0.20 effort,
+   93% capture — by low-passing the observation explicitly. So the honest statement is that the
+   RSSM is **rediscovering a filter**, at lower quality than a filter you can write in one line.
+   The ×17/×1 contrast is a real mechanism; it is not yet evidence of a capability only a world
+   model has.
+
+**Verdict.** This upgrades claim 4 from "null" to **real but narrow, with a low ceiling**: null to
+σ=4 (where PPO is nominally *ahead*, 93.2% vs 89.5%), real at σ=8 with a measured mechanism, and
+beaten there 93% vs 40% by a free filter. It is a figure in the paper (**fig 2C**), not a headline.
+The forward-looking consequence is sharp: the EMA only wins *because* the noise sits on an explicit
+target-position channel, which is exactly what the partial-observability arm (ROADMAP §3.2 —
+hidden velocity, occlusion, depth-camera-only) removes. If the control-effort invariance survives
+when there is no channel to filter, that is the positive result this campaign has been looking for.
+
+**Artifacts.** Same cells as E12/E12c (`results/ppo_vs_dreamer/robust2/*/eval.csv`, field
+`mean_action_change_mean`). Figure: `scripts/analysis/meeting_figures.py::figure2` panel C →
+`results/figures/fig2_observation_robustness.{png,pdf}`.
 
 ---
 

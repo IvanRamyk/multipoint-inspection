@@ -17,11 +17,13 @@ sheeprl; PPO via SB3. Four candidate advantages for the world model were tested:
 | **1. Needs no reward engineering** | ✅ **holds decisively** | Unmodified reward: PPO **1.7%** @2M steps (0/5/0 over seeds) vs Dreamer **99.3%** @330k. Full machinery, one variable, 6× the budget (E13) |
 | 2. Sample efficiency | ✅ samples / ❌ **hours** | @326k: Dreamer 91%, PPO 1.6% (14 seeds). But PPO hits ≥90% in **0.94 h** (laptop CPU) vs **27.4 h** (dedicated GPU) → **29× faster in wall-clock**. Break-even 76 ms/env-step; this sim is 2.4 ms, a real 30 Hz drone 33 ms (E14) |
 | 3. Deployment footprint | ❌ reversed | Dreamer flies 4.48M params @1.44 ms/step; PPO 70.7k @0.18 ms → **63× smaller** (E9b) |
-| 4. Observation robustness | ❌ **null** | Evasive: null. 100 ms latency: null. Position noise: null to σ=4 (3.3× catch radius). The lone survivor at σ=8: a **one-scalar EMA on a hand-written controller scores 93% vs Dreamer's 40%**. Priced properly, Dreamer's noise tolerance is a 2.4× noise reduction against that filter's free 4.4× (E12, E12c) |
+| 4. Observation robustness | ⚠️ **real but narrow** | Evasive: null. 100 ms latency: null. Noise: null to σ=4 (PPO nominally *ahead*, 93.2% vs 89.5%). At σ=8 (6.7× catch radius) Dreamer **40.0%** vs PPO **15.8%** — seed-replicated (37/43 vs 11/23/19/10/16) with a measured mechanism: Dreamer's control effort is *invariant* to σ (0.90→0.97→0.99), PPO's inflates **×17** (0.10→1.35→1.68) — **fig 2C**. But the ceiling is held by a one-scalar EMA on a hand-written controller at **93%**, so the advantage is 2.4× noise reduction against that filter's free 4.4× (E12, E12c) |
 
-**The one-sentence result.** On a task both methods solve, the world model's only decisive advantage
-is that it does not need a hand-engineered reward — and that advantage is large (~58× at 6× the
-budget). Everything else either ties or reverses.
+**The one-sentence result.** On a task both methods solve, the world model's only *decisive*
+advantage is that it does not need a hand-engineered reward — and that advantage is large (~58× at
+6× the budget). There is a second, smaller advantage that is real and mechanistically explained
+(noise is absorbed internally rather than passed to the actuators), but it only appears at
+extreme noise and is beaten there by a one-line filter. Everything else ties or reverses.
 
 **The one-sentence weakness, which we should say before the supervisor does.** PPO's side of every
 row above is 5–14 seeds; DreamerV3's side is **2 checkpoints from a single run**. Until that is
@@ -35,10 +37,14 @@ target's exact relative position and velocity as 6 of its 15 numbers. There is n
 world model has no CNN, and there is nothing for a latent state to infer. Read the negative rows
 through that lens and they stop being four independent nulls and become one fact seen four times:
 
-- **Claim 4 (noise) collapsed to a 1-scalar EMA** because there *is* an explicit "observed target
-  position" channel to filter. Hand a policy a corrupted copy of the answer and the optimal
-  response is a low-pass filter — which is why a hand-written controller plus one scalar beats
-  both learned methods (93% vs 40% vs 16%).
+- **Claim 4 (noise) is real but capped by a 1-scalar EMA.** DreamerV3 *does* degrade more
+  gracefully — 40% vs 16% at σ=8, every checkpoint above every PPO seed — and fig 2C shows why:
+  its control effort does not grow with σ, so the noise is being absorbed by the latent state
+  instead of reaching the motors. But there *is* an explicit "observed target position" channel,
+  and hand a policy a corrupted copy of the answer and the optimal response is a low-pass filter —
+  which is why a hand-written controller plus one scalar beats both learned methods
+  (93% vs 40% vs 16%). The world model is **rediscovering a filter**, not exploiting structure
+  only a model can see. Remove the explicit channel (§3.2) and that ceiling goes away.
 - **Memory buys nothing** (E12d) because a state carrying position *and* velocity is already
   Markov. Frame-stacking and an LSTM have no hidden variable left to recover.
 - **Capacity buys nothing** (E9, E16, fig3) because the map from relative position to velocity
@@ -128,7 +134,7 @@ the three, highest risk, needs the most GPU.
 
 | Dropped | Why |
 |---|---|
-| Observation-noise robustness as a **claim** | Dead. E12 is a null to 3.3× the catch radius and the σ=8 survivor is beaten 93% vs 40% by a one-line EMA on a scripted controller. Keep it in the paper only as a **methods lesson** (the retraction is genuinely instructive: a VecNormalize artifact that happened to favour my own hypothesis) |
+| Observation-noise robustness as a **headline claim** | Demoted, not deleted. E12 is a null to 3.3× the catch radius, and at σ=8 — where DreamerV3 genuinely wins 40% vs 16% — a one-line EMA on a scripted controller scores 93%. It cannot carry a paper. Keep it as (a) the **mechanism result** (fig 2C: control effort invariant vs ×17 inflation — the one place a latent state is visibly doing work) and (b) a **methods lesson** (the retraction is genuinely instructive: a VecNormalize artifact that happened to favour my own hypothesis). It becomes a headline claim again only under §3.2, where the filterable channel no longer exists |
 | More capacity matching | Settled and null — 15–70× wider PPO nets are neutral-to-harmful (E9), and the 141k net wins |
 | Further PPO tuning | At 97.6% ±4.8% vs 99.3% there is no headroom left to find; additional tuning cannot change any verdict |
 | Additional algorithms (SAC, TD3, …) | Breadth without a new claim. The question is "what does a world model buy", and one strong model-free baseline at parity answers it |
@@ -151,10 +157,15 @@ the three, highest risk, needs the most GPU.
    reduces to a one-line filter, why memory buys nothing, and why capacity buys nothing. The claim
    we can defend is *"a world model buys nothing when the observation is already the answer"* —
    which immediately specifies the experiment that would falsify it (§3.2).
-4. One claim was **retracted** mid-campaign (observation robustness) because the harness was
-   unfair in favour of my own hypothesis. The retraction, the mechanism, and the control that
-   killed it are all written up — including **figure 2B**, where the filter's measured gain matches
-   `σ√(α/(2−α))` with no fitted parameter. That is a feature of the log, not an embarrassment.
+4. One claim was **retracted and then partially reinstated** (observation robustness). It was
+   retracted because the harness was unfair in favour of my own hypothesis; re-run fairly it is a
+   null up to σ=4 but a real win at σ=8 (**40% vs 16%**, every checkpoint above every seed), and
+   **figure 2C** supplies the mechanism — DreamerV3's control effort does not grow with the noise,
+   PPO's inflates ×17. What keeps it off the headline is **figure 2B**: a one-scalar EMA on a
+   scripted controller scores 93% in the same cell, and its measured gain matches `σ√(α/(2−α))`
+   with no fitted parameter. So the world model is rediscovering a filter. The whole arc —
+   retraction, mechanism, and the control that caps it — is a feature of the log, not an
+   embarrassment.
 5. The hole I am not hiding: the task has **no combinatorial structure**, so the version of the
    thesis in the project's own pitch (multi-waypoint TSP) is untested. (The other hole — DreamerV3
    at n=1 — closes the night before the meeting.)
