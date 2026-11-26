@@ -148,3 +148,36 @@ Launched lrdecay s2 (98520) and s3 (98533) on fixed code.
 
 Standings: lrdecay 100% (n=1) > purev3 97.0+/-3% (n=2) > match_pol 80% (n=1) >
 prox 79% (n=1) > match_tot 70% (n=1).
+- `2026-11-26T16:13:56Z` E11: PARITY VERIFIED. E10 retracted. (commit af81fd5)
+
+All 5 post-fix checkpoints re-scored on 200 unseen seeds (base 777000) through
+scripts/eval.py -- identical protocol to Dreamer's 99.3% validation:
+  purev3 s4 99.0% | s5 100% | lrdecay s2 100% | s3 89.0% | s4 100%
+  PPO mean 97.6% +/- 4.8%, 0.1% crash, 2.3% timeout
+  DreamerV3-S 99.3%
+Largest in-loop/external gap = 2 pts, in PPO's favour => the training evals in
+E6-E10 were honest. 4 of 5 seeds crash zero times in 200 unseen episodes.
+First PPO number in this campaign anyone else can check.
+
+E10 RETRACTED (premature reading #7, mine, off n=1). purev3 97.8+/-2% (n=4) vs
+lrdecay 97.2+/-5% (n=4): no effect in level, none in jitter (0.030 vs 0.025;
+lrdecay s1 is the noisiest of 8 seeds). The "every constant-LR arm degrades"
+claim was false -- purev3's 4 constant-LR seeds have 0% crash, no degradation.
+prox/match_tot degrade because of the sharpened potential / width, not the LR;
+I blamed the one variable they shared with everything else. Free control was
+available (purev3 itself) and I didn't look. E9's "confounded" caveat withdrawn
+as downstream damage. Lesson 12 added: no verdict at n<3, no named mechanism
+without a control.
+
+Also: lost ~3h of idle machine time (wakeup didn't fire between 14:54 and 18:00).
+And hit the documented zsh word-splitting gotcha in my own notes -- `set -- $spec`
+does not split, so the first 5 verification runs died on malformed paths. Redone
+via a #!/bin/bash script.
+
+Running: match_pol_lrdecay s1 (9587), s2 (9599) -- tests whether width helps on
+top of the purev3 recipe, which was E9's real gap.
+
+FINAL COMPARISON: success rate = tie (97.6 vs 99.3, inside noise). Dreamer wins
+sample efficiency ~4.5x (330k vs 1.1-1.5M) and reward robustness (unmodified
+reward: Dreamer solves it, PPO 3-10%). PPO wins wall-clock and deployment
+footprint 63x (70,662 flown params, 0.18ms).
