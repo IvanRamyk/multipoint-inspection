@@ -21,14 +21,15 @@ pursuit law is hand-coded. A scripted lead-pursuit controller is the reference b
 | E5 | **chase-big (redesign)** | Sep 2026 | primitive_drone ~45 cm | **state-only** | 1.2 m | ~2 m/s | S | **99.3%** (500 ep, 0 crashes) | **SOLVED** — matches tuned scripted on success, faster + safer |
 | E6 | **PPO vs DreamerV3** | Oct 2026 | primitive_drone ~45 cm | state-only | 1.2 m | ~2 m/s | S vs PPO-MLP | Dreamer 99% / PPO 3–10% (3 seeds, 2M steps) | six explanations for the gap tested and all refuted |
 | E7 | PPO with its own tuning | Nov 2026 | primitive_drone ~45 cm | state-only | 1.2 m | ~2 m/s | PPO-MLP | 26.3% ±11.5% (3 seeds) | **superseded by E8** — ceiling was my own `action_repeat=4`, not PPO |
-| E8 | **PPO at full 30 Hz control** | Nov 2026 | primitive_drone ~45 cm | state-only | 1.2 m | ~2 m/s | PPO-MLP | **72.7% ±12%** (3 seeds; 85/62/71) | capacity refuted; `action_repeat=1` is the lever. E6/E7 ceilings **retracted** |
+| E8 | **PPO at full 30 Hz control** | Nov 2026 | primitive_drone ~45 cm | state-only | 1.2 m | ~2 m/s | PPO-MLP | **76.7% ±9%** (3 seeds; 85/77/68) | `action_repeat=1` is the lever. E6/E7 ceilings **retracted** |
+| E9 | Parameter-matched PPO vs Dreamer-S | Nov 2026 | primitive_drone ~45 cm | state-only | 1.2 m | ~2 m/s | PPO 2.1M & 9.8M params | *running* | holds capacity fixed at Dreamer's policy (2.24M) and total (9.74M) |
 
 **Arc of best success:** 2% (original cf2x vision task) → 70% (curriculum) → *(reframe: loiter vs
 pursuit)* → 77% → 94% → 97% → **99.3%** (realistic redesign).
 
-**PPO arc (E6→E7), same task:** 3–10% (identical reward) → 13–15% (closing-speed term) → 20%
-(catch-radius curriculum) → **26.3% ±11.5%** (steep proximity potential). Still a quarter of
-DreamerV3, and with a variance band wider than its own mean.
+**PPO arc (E6→E8), same task:** 3–10% (identical reward) → 13–15% (closing-speed term) → 20%
+(catch-radius curriculum) → 26.3% (steep proximity potential) → **76.7% ±9%** (removing my own
+`action_repeat=4`). The gap to DreamerV3 is real but is ~23 points, not ~73 — see E8.
 
 ---
 
@@ -225,7 +226,7 @@ Analysis tooling in `scripts/analysis/`. *(Videos/checkpoints/trajectories are g
 > **SUPERSEDED IN PART BY E8 — read E8 before quoting anything from here.** E6's measurements
 > stand, and its headline (PPO 3–10% on the unmodified reward at 2M steps, `action_repeat=1`) is
 > still correct as stated. What does **not** stand is the generalisation E6 and E7 invited: that
-> *PPO cannot reach a presentable number on this task*. E8 gets PPO to **72.7% ± 12%** on the
+> *PPO cannot reach a presentable number on this task*. E8 gets PPO to **76.7% ± 9%** on the
 > same unmodified eval task. The blocker was `action_repeat=4` — a knob **I introduced myself** in
 > E7 step 2 to cure VecNormalize's crashes, which then stayed in every subsequent recipe and
 > silently capped capture. Read E6's six refutations as still-valid refutations of *their own*
@@ -616,10 +617,14 @@ Per-seed `rep1`: **85% / 62% / 71%**.
   at 0% crashes** — by far the tightest, safest approach in the campaign — while still capturing
   only 18%. "Arrives close, reliably, and can't finish" is a *control-resolution* signature, not
   a reward signature. That reading is what prompted testing the decision rate.
-- **The spawn curriculum is load-bearing.** `rep1_purev3` trains on the real 55 m spawn and sits
-  at 14% @840k, versus 26% for curriculum-trained `rep1` at the same step. Note the direction of
-  the transfer: `rep1` *trains* at a 15 m spawn and *evaluates* at 55 m, so 73% is a genuine
-  generalisation result, not a restatement of its training distribution.
+- **The spawn curriculum accelerates learning but is probably not required.** `rep1_purev3` trains
+  directly on the real 55 m spawn and trailed badly early (14% @840k vs 26% for curriculum-trained
+  `rep1` at the same step) — but by 960k it had reached **50%** and was still climbing, so the
+  curriculum buys speed, not feasibility. An earlier draft of this entry called the curriculum
+  "load-bearing" on the 840k snapshot alone; that was a plateau misread as a ceiling, which is the
+  same mistake as reading E6's 800k runs as "PPO can't learn this". Note the transfer direction in
+  `rep1`: it *trains* at a 15 m spawn and *evaluates* at 55 m, so its result is genuine
+  generalisation, not a restatement of its training distribution.
 - **The remaining 27% is not near-misses.** `rep1`'s failures split 14% timeout / 13% crash with a
   mean `min_distance` of 20 m, which at 85% capture means the failing episodes end ~130 m away.
   PPO's residual failure mode is *losing the target entirely*, not missing the sphere.
