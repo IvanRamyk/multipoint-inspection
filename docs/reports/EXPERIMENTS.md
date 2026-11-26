@@ -1031,6 +1031,102 @@ per-episode `eval_episodes/*.jsonl`, all in the same schema as the training eval
 
 ---
 
+## E14 — sample efficiency on three axes: samples, hours, and the break-even between them
+
+**Question.** The campaign precommitted `env_steps` as the fairness axis, and on that axis
+DreamerV3 wins. But `env_steps` is the right axis *only if a sample is the scarce resource*.
+DreamerV3 does far more gradient work per collected sample than PPO, so "fewer samples" can
+still mean "more hours". Reporting only the axis that favours the hypothesis is the same error
+this log has already recorded six times, so: measure both.
+
+**Setup.** `scripts/analysis/wallclock.py` and `scripts/analysis/budget_curve.py`. Two
+measurement decisions worth stating because each one could have manufactured a cleaner story:
+
+1. **Where Dreamer's wall-clock comes from.** Its backfilled `eval.csv` has a `wall_time_sec`
+   column, but that is an artifact of the offline backfill — it implies ~123 env steps/s against
+   5.4 measured live. True wall-clock is taken from the TensorBoard event files' own `wall_time`
+   stamps, which were written during training.
+2. **What "solved" means.** "First eval ≥ 90%" flatters an unstable learner. DreamerV3 touches
+   91% at **64k** env steps and then oscillates between 72% and 100% for the next 250k;
+   PPO arrives late and stays. Both criteria are reported, and the **matched** one (both stable)
+   is primary.
+
+### Axis 1 — samples. The budget-matched curve (this is the central figure)
+
+Capture rate vs sample budget. PPO is the **mean over all 14 seeds** trained on the unmodified
+reward, never the best run; `n` varies by bin because arms had different total budgets.
+
+| env steps | PPO mean | PPO best seed | n | DreamerV3-S |
+|---|---|---|---|---|
+| 75k | 0.0% | 0% | 13 | 91% |
+| 150k | 0.4% | 1% | 14 | 84% |
+| 225k | 0.6% | 4% | 14 | 96% |
+| **300k** | **1.6%** | **5%** | 14 | **98%** |
+| 450k | 5.1% | 18% | 14 | 99% |
+| 650k | 15.0% | 40% | 14 | 99% |
+| 750k | 41.1% | 68% | 14 | 99% |
+| 1050k | 81.0% | 96% | 14 | 99% |
+| 1500k | 91.1% | 100% | 13 | 99% |
+
+**At DreamerV3's own stable-solve budget (~326k env steps): DreamerV3 91–98%, PPO 1.6% mean over
+14 seeds, best single seed 5%.** That is the headline, and it is far starker than the "4.5×"
+ratio it replaces — a ratio of two thresholds hides where each learner actually *is* before the
+bar. On the matched criterion the ratio is 3.5× (326k vs 1125k); on the most Dreamer-flattering
+defensible reading (its first touch vs PPO's stable) it is 17.6×. The ratio is almost arbitrary;
+the curve is not.
+
+**Not a capacity artifact.** At the 300k bin, by arm — `match_tot` 0.0%, `match_pol` 0.5%,
+`purev3_lrdecay` 0.2%, `rep1_purev3` 2.8%, `match_pol_lrdecay` 3.0%. Net size spans ~70× across
+those arms (141k → 9.8M params, including the one whose onboard path matches DreamerV3's to 10%)
+and every single one sits in the same near-zero band. Capacity is not what is missing at 300k.
+
+**And PPO is not "slowly improving" early.** It sits near zero and then *transitions*: +26 points
+in the 750k bin, +24 in the 1050k bin. A learner that has not started yet and a learner that is
+permanently stuck produce the identical flat curve — which is exactly why no PPO arm may be
+judged before ~800k steps (lesson 13), and why six of this campaign's premature readings were
+premature.
+
+### Axis 2 — hours
+
+| | PPO | DreamerV3-S | ratio |
+|---|---|---|---|
+| throughput | **373 env steps/s** (shared laptop **CPU**) | 5.4 env steps/s (dedicated vast.ai **GPU**) | 69× |
+| to a stable ≥90% policy | **0.94 h** median (10/11 seeds) | 27.4 h (summed resume chain) | **PPO 29×** |
+| env steps to that policy | 1125k | **326k** | Dreamer 3.5× |
+
+The hardware asymmetry runs in DreamerV3's favour — PPO's number is from a laptop CPU under
+other load, Dreamer's from a rented GPU — so PPO's wall-clock win is a *conservative* bound.
+Mechanism: `sps_env_interaction` is 423/s, so the simulator is **not** the bottleneck; ~99% of
+DreamerV3's wall time is world-model gradient work.
+
+### Axis 3 — the break-even that reconciles them
+
+Solve `N_ppo·c = N_drm·c + N_drm·g` for the cost `c` of one env step, where `g` is DreamerV3's
+gradient seconds per collected sample. On matched criteria: **DreamerV3 wins wall-clock only once
+one env step costs more than 76 ms of real time.** This simulator is ~2.4 ms/step (31× below).
+A real drone at 30 Hz is 33 ms/step — *still* below.
+
+The criterion matters enormously and is worth stating out loud: using the flattering
+first-touch reading drops break-even to 11 ms, which **flips the real-drone verdict to
+DreamerV3**. That band is exactly where the interesting conclusion lives, so the matched
+criterion is reported as primary.
+
+**Verdict.** Three true statements, and which one matters depends on what you are short of:
+
+- **matched sample budget** → DreamerV3 wins decisively (98% vs 1.6% at 326k)
+- **matched wall-clock** → PPO wins decisively (0.94 h vs 27.4 h)
+- **at convergence** → tie (97.6% ± 4.8% vs 99.3%, E11)
+
+So sample efficiency does **not** convert into fewer hours here, even on real drone hardware.
+Its real value is that a sample on a physical drone carries a **non-time** cost — batteries,
+airframes, crashes, a human supervising the flight. That is the honest scope of the claim: it is
+a claim about deployment on hardware, not about this simulator.
+
+**Artifacts.** `scripts/analysis/wallclock.py`, `scripts/analysis/budget_curve.py` (both read
+only committed `metrics/eval.csv` files and the TB event files already on disk).
+
+---
+
 ## Cross-cutting lessons
 
 1. **Categorize the failure MODE, don't chase the success number.** The "97% precision ceiling"

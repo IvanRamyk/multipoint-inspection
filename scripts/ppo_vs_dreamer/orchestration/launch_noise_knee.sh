@@ -65,9 +65,29 @@
 # half an hour. Hence this file: a #!/bin/bash script, where word splitting
 # works, instead of an inline one-liner.
 #
-#   ./launch_noise_knee.sh dreamer    # the four missing cells
-#   ./launch_noise_knee.sh ppo        # already done; idempotent no-op
-#   ./launch_noise_knee.sh tail       # extend the sweep past sigma=8
+# WHAT THE FOUR-CELL SWEEP RETURNED (100 eps each, seed base 777000):
+#   sigma        1      2      4      8     clean
+#   PPO s5     100%   100%    85%    11%     100%
+#   Dreamer     99%    97%    89%    37%      98%
+# Same knee (both fine to sigma=2, both bending by 4, both broken by 8), but a
+# 3x gentler TAIL for the world model: -89 points vs -61 against their own
+# clean baselines at sigma=8.
+#
+# That is a real difference and it is also n=1 vs n=1 -- the exact shape of
+# every premature reading in this campaign. The contaminated wave had PPO seeds
+# spanning 4% to 79% at ONE sigma, so a 26-point difference between two single
+# checkpoints is inside the seed spread that measurement already demonstrated.
+# Hence wave `knee-seeds`: the four other E11-verified PPO checkpoints plus
+# Dreamer's second checkpoint, at the two sigmas that discriminate (4 and 8).
+#   kill condition (precommitted): if the PPO seed spread at sigma=8 reaches
+#   into Dreamer's 37%, the "gentler tail" claim is dead and the honest
+#   statement is that both methods collapse at sigma=8 with seed-level noise
+#   larger than the method difference.
+#
+#   ./launch_noise_knee.sh dreamer      # the four missing cells
+#   ./launch_noise_knee.sh ppo          # already done; idempotent no-op
+#   ./launch_noise_knee.sh knee-seeds   # seed replication at sigma 4 and 8
+#   ./launch_noise_knee.sh tail         # extend the sweep past sigma=8
 cd "$(dirname "${BASH_SOURCE[0]}")/../../.." || exit 1
 
 PPO_CKPT=results/ppo_vs_dreamer/cap/rep1_purev3/ppo/5/checkpoints/best.zip
@@ -106,9 +126,40 @@ run () {  # $1=algo  $2=sigma
   sleep 2
 }
 
+C=results/ppo_vs_dreamer/cap
+
+# $1=tag $2=ckpt $3=sigma  -- arbitrary checkpoint, for seed replication
+run_ckpt () {
+  local tag="$1" ck="$2" sigma="$3"
+  local out="$OUT/${tag}_tp${sigma}"
+  if [ -f "$out/eval.csv" ]; then echo "SKIP ${tag}_tp${sigma}"; return 0; fi
+  if [ ! -f "$ck" ]; then echo "MISSING ${tag} -- no checkpoint at $ck"; return 1; fi
+  mkdir -p "$out"
+  local extra=()
+  [ "${4:-}" = dreamer ] && extra=(--algo dreamer_v3 --dreamer-run-config "$DRM_CFG")
+  nohup ./venv/bin/python scripts/eval.py --checkpoint "$ck" "${extra[@]}" \
+    --episodes "$EPISODES" --seed-base "$SEED_BASE" --out-dir "$out" \
+    --obs-noise-std "$sigma" --obs-noise-dims "$DIMS" > "$out/run.log" 2>&1 &
+  echo "launched ${tag}_tp${sigma} pid $!"
+  sleep 2
+}
+
 case "${1:-}" in
   ppo)     for s in 1.0 2.0 4.0 8.0; do run ppo "$s"; done ;;
   dreamer) for s in 1.0 2.0 4.0 8.0; do run dreamer "$s"; done ;;
+  knee-seeds)
+    # The four other checkpoints E11 verified at 89-100% clean on 200 fresh
+    # episodes. All post-VecNormalize-fix, so all carry their obs statistics.
+    for s in 4.0 8.0; do
+      run_ckpt ppo-s4       "$C/rep1_purev3/ppo/4/checkpoints/best.zip"       "$s"
+      run_ckpt ppo-lrd-s2   "$C/purev3_lrdecay/ppo/2/checkpoints/best.zip"    "$s"
+      run_ckpt ppo-lrd-s4   "$C/purev3_lrdecay/ppo/4/checkpoints/best.zip"    "$s"
+      # The 2.14M-param matched net. In the contaminated wave this was the arm
+      # that broke the original claim (79% where small nets scored 4-34%), so
+      # it is the single most informative PPO checkpoint here.
+      run_ckpt ppo-match-s2 "$C/match_pol_lrdecay/ppo/2/checkpoints/best.zip" "$s"
+      run_ckpt drm-316k     resume_ckpts/best_316k_99pct.ckpt                 "$s" dreamer
+    done ;;
   # Only worth spending on if Dreamer is still healthy at sigma=8, i.e. if its
   # knee is genuinely further out than PPO's rather than in the same place.
   tail)    for s in 12.0 16.0; do run dreamer "$s"; run ppo "$s"; done ;;
