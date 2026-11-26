@@ -833,10 +833,17 @@ head, never its critic.
 
 | | onboard params | latency/step | share of the 33.3 ms tick | peak RSS | capture |
 |---|---|---|---|---|---|
-| PPO `cap/rep1` (256,256) | **70,662** | **0.18 ms** | **0.5%** | 559 MB | 76.7% |
-| PPO `match_pol` (1024,1024) | 1,069,062 | 0.26 ms | 0.8% | 639 MB | *running* |
-| PPO `match_tot` (2208,2208) | 4,919,430 | 0.71 ms | 2.1% | 784 MB | *running* |
+| PPO `cap/rep1_purev3` (256,256) | **70,662** | **0.18 ms** | **0.5%** | 559 MB | **97.0% ± 3%** (n=2) |
+| PPO `cap/rep1` (256,256, + curriculum) | 70,662 | 0.18 ms | 0.5% | 559 MB | 76.7% |
+| PPO `match_pol` (1024,1024) | 1,069,062 | 0.26 ms | 0.8% | 639 MB | 80% (n=1) |
+| PPO `match_tot` (2208,2208) | 4,919,430 | 0.71 ms | 2.1% | 784 MB | 70% (n=1) |
 | **DreamerV3-S** | 4,479,494 | 1.44 ms | 4.3% | 835 MB | **99.3%** |
+
+`rep1_purev3` shares `rep1`'s network exactly — it is the same recipe minus the spawn curriculum —
+so its 97% sits on the **same 70,662-flown-parameter row**. The capture column was later superseded
+for the two `match_*` arms (see E9) and for `rep1` (see E8); it is quoted from each arm's
+`eval.csv`, never from this script (whose own capture output for PPO is void — cross-cutting
+lesson 11).
 
 Measured by `scripts/analysis/deploy_footprint.py` (one subprocess per arm, so peak RSS is
 attributable to that arm; latency via the shared harness's `timed_eval`, timed around `act()`
@@ -847,17 +854,21 @@ inference path (4,919,430) matches Dreamer's (4,479,494) to **10%** *and* its pe
 
 **What this changes.** *Hardware is not the binding constraint on this task, for either algorithm.*
 One control tick at 30 Hz is 33.3 ms; the most expensive policy here uses **4.3%** of it. So
-DreamerV3's 23-point advantage is **not** bought with deployment cost you would pay for in flight —
-it is bought with *training* cost (the world model, the imagination rollouts, the GPU). At
+whatever advantage DreamerV3 has is **not** bought with deployment cost you would pay for in
+flight — it is bought with *training* cost (the world model, the imagination rollouts, the GPU). At
 inference the world model is free, because it is not there.
 
 Two consequences worth keeping separate:
-- **If you are deployment-constrained**, PPO is the striking result rather than the loser:
-  **70,662 params at 0.18 ms** — microcontroller-class, 63× fewer flown params than Dreamer — for
-  76.7%. Dreamer needs 63× the parameters and 8× the latency to buy the last 23 points.
-- **If you are not** (and at 4.3% of budget, nobody here is), the comparison is correctly settled
-  on success rate, sample efficiency and reward-engineering burden — which is what E6–E8 measure,
-  and where DreamerV3 wins.
+- **If you are deployment-constrained, PPO is the better choice outright.** **70,662 params at
+  0.18 ms** — microcontroller-class, 63× fewer flown params and 8× faster than Dreamer — for
+  **97.0% ± 3%** against Dreamer's 99.3%. When this entry was first written the same row read
+  76.7% and the gap looked like 23 points that 63× the parameters had to buy; removing the spawn
+  curriculum (E8) closed it to **~2 points, inside the ±3–4% eval noise floor** (lesson 2).
+  Dreamer's extra 4.4 M flown parameters buy nothing measurable here.
+- **If you are not** (and at 4.3% of budget, nobody here is), the comparison is settled on sample
+  efficiency and reward-engineering burden rather than on success rate — Dreamer needs ~4.5× fewer
+  env steps and solves the *unmodified* reward, where PPO needs two hand-written shaping terms.
+  That is where the remaining Dreamer advantage actually lives.
 
 Note also that parameter count predicts latency badly *across* architectures: `match_tot` has
 **10% more** flown params than Dreamer and runs **2× faster**, because Dreamer's recurrent step is
@@ -937,6 +948,38 @@ footprint measurement `scripts/analysis/deploy_footprint.py`.
     not-yet-started curve are indistinguishable, so "showed no sign of improving" is never
     evidence on its own. Lesson 7 says re-ablate your own fixes; this one says re-read your own
     curves after they finish.
+
+11. **A result you cannot re-measure outside the training process is not yet a result.** Every PPO
+    arm here uses `VecNormalize` on observations. `train_ppo.py`'s in-loop eval normalised with the
+    live in-memory statistics, but *nothing ever wrote those statistics to disk*, and
+    `eval_common.load_ppo_policy` applied no normalisation at all. Three consequences, in rising
+    order of seriousness:
+
+    * every PPO checkpoint in the campaign expects normalised observations and would have been fed
+      raw ones — i.e. unusable outside the process that produced it;
+    * `scripts/eval.py` would have scored such a checkpoint at ~0% capture and reported that as a
+      real measurement, with no error and nothing in the logs to distinguish it from a bad policy;
+    * **any PPO capture rate printed by `deploy_footprint.py` is void** — it calls
+      `load_ppo_policy` directly. E9b's *table* is unaffected, because its capture column is
+      sourced from `eval.csv` (in-process, correctly normalised) and the script's own help text
+      already said to quote `eval.csv` for that. E9b's latency, parameter-count and RSS
+      measurements do not depend on the policy being competent and all stand.
+
+    Fixed in `ee60ffd` / `8f48fd9`: stats are saved per checkpoint tag (`obs_rms` drifts, so one
+    shared file would mis-normalise every tag but the last), the loader attaches them, and it
+    *refuses* rather than silently returning a garbage-scoring policy when the run's own
+    `config.yaml` says normalisation was used and the file is absent. The patch was then run
+    against a freshly-trained throwaway checkpoint, which immediately surfaced a second bug —
+    `VecNormalize.load(path, venv=None)` raises in SB3 2.9.2 — that code review had not.
+
+    The cost is already sunk and cannot be recovered: **purev3 seeds 2 (99%) and 3 (95%), the
+    headline parity result, have no statistics on disk and can never be independently verified.**
+    The statistics only ever existed in a process that has exited. Seeds 4 and 5 were killed 8
+    minutes in and relaunched on the fixed code specifically so that the 97% claim becomes
+    checkable on fresh unseen seeds, the same adversarial check DreamerV3's 99.3% passed. The
+    general rule: the moment a training loop evaluates its own policy, confirm that an *external*
+    script can reproduce that number — otherwise the headline rests on a measurement only one
+    dead process could make.
 
 ## Reproduction
 
