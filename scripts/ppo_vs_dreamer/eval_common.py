@@ -113,8 +113,13 @@ def load_ppo_policy(checkpoint_path: str, device: str = "cpu",
             require_vecnormalize = bool(hp.get("vecnormalize", False)) if isinstance(hp, dict) else False
 
     if stats.exists():
-        from stable_baselines3.common.vec_env import VecNormalize
-        return PPOPolicy(model, VecNormalize.load(str(stats), venv=None))
+        # NOT VecNormalize.load(): in SB3 2.9.2 it calls set_venv() unconditionally
+        # and raises on venv=None. We only ever call normalize_obs(), which reads
+        # obs_rms / clip_obs / epsilon / norm_obs_keys and touches no venv state,
+        # so unpickling the object directly is both sufficient and venv-free.
+        import pickle
+        with stats.open("rb") as fh:
+            return PPOPolicy(model, pickle.load(fh))
     if require_vecnormalize:
         raise FileNotFoundError(
             f"{ckpt} was trained with VecNormalize but {stats.name} is missing, so the "
