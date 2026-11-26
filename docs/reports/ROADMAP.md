@@ -25,7 +25,29 @@ budget). Everything else either ties or reverses.
 
 **The one-sentence weakness, which we should say before the supervisor does.** PPO's side of every
 row above is 5–14 seeds; DreamerV3's side is **2 checkpoints from a single run**. Until that is
-3 seeds, the headline number has no error bar.
+3 seeds, the headline number has no error bar. *(Unblocked 26 Nov: seeds 11 and 12 are training on
+vast.ai; n=3 lands before the meeting.)*
+
+### Why the negative rows are negative — a mechanism, not an excuse
+
+This task is **state-only**: `observe_depth: false`, and the observation hands the policy the
+target's exact relative position and velocity as 6 of its 15 numbers. There is no camera, the
+world model has no CNN, and there is nothing for a latent state to infer. Read the negative rows
+through that lens and they stop being four independent nulls and become one fact seen four times:
+
+- **Claim 4 (noise) collapsed to a 1-scalar EMA** because there *is* an explicit "observed target
+  position" channel to filter. Hand a policy a corrupted copy of the answer and the optimal
+  response is a low-pass filter — which is why a hand-written controller plus one scalar beats
+  both learned methods (93% vs 40% vs 16%).
+- **Memory buys nothing** (E12d) because a state carrying position *and* velocity is already
+  Markov. Frame-stacking and an LSTM have no hidden variable left to recover.
+- **Capacity buys nothing** (E9, E16, fig3) because the map from relative position to velocity
+  command is nearly linear: a 141k MLP fits it and a 9.83M one does worse.
+
+So the honest headline is not *"world models don't help"* but **"world models don't help when the
+observation is already the answer"** — a sharper claim, and one that names its own next experiment
+(§3.2). This is the most important thing to say in the meeting: it converts a pile of nulls into a
+hypothesis with a test attached.
 
 ---
 
@@ -36,13 +58,17 @@ row above is 5–14 seeds; DreamerV3's side is **2 checkpoints from a single run
 | E11 independent verification, 200 fresh seeds | done |
 | E12 robustness: retraction + 3 nulls + 1 survivor | done |
 | E12c EMA mechanism probe (kills the survivor) | **done** — full α-ladder, 5 cells, matches √(α/(2−α)) |
-| E12d memory controls: PPO+frame-stack(4), PPO+LSTM, 2 seeds each | training, ETA ~4 h |
 | E13 unmodified reward, deconfounded, 3 seeds @2M | done |
 | E14 three-axis sample efficiency + break-even | done |
-| **3 DreamerV3 replication seeds** | **blocked: vast.ai credit (~$25)** |
+| **Figures 1–3** (`scripts/analysis/meeting_figures.py`) | **done** — reward specification, robustness + EMA law, equal parameter count |
+| E12d memory controls: PPO+frame-stack(4), PPO+LSTM, 2 seeds each | training, ETA ~3 h |
+| E15 reward-sparsity ladder, PPO side (shaping ×0.3/0.1/0.03) | training, stage 1 ETA ~3 h |
+| E16 PPO on the unmodified reward **at DreamerV3's 9.83M params** | training, ETA ~5 h |
+| **3 DreamerV3 replication seeds** | **running** — seeds 11+12 on vast.ai, ETA ~21 h |
 
-Only the last item is blocked, and it is the most important one on the page. Everything else is in
-hand.
+Nothing is blocked any more. The credit margin is thin (~$4.65 against ~$3.72 of planned spend),
+so checkpoints are pulled periodically; a $25 top-up removes the risk and is needed for Tier 2
+regardless.
 
 ---
 
@@ -115,14 +141,24 @@ the three, highest risk, needs the most GPU.
 
 1. The comparison is done honestly and it is mostly a **negative result**: on a task both methods
    solve to parity, the world model's measurable advantage is freedom from reward engineering, plus
-   samples — and it *loses* on wall-clock (29×) and footprint (63×).
+   samples — and it *loses* on wall-clock (29×) and footprint (63×). **Figure 1.**
 2. The one decisive win is large, cleanly controlled, and the right spine for the write-up:
-   **1.7% vs 99.3% on the unmodified reward**, one variable, 6× the budget.
-3. One claim was **retracted** mid-campaign (observation robustness) because the harness was
+   **1.7% vs 99.3% on the unmodified reward**, one variable, 6× the budget. And it is not a
+   capacity artefact — PPO at DreamerV3's own 9.83M parameters is *worse* than at 141k
+   (**figure 3**), with the like-for-like 9.83M-on-unmodified-reward cell measured in E16.
+3. **The nulls have one shared cause, and it is the most useful sentence in the talk**: the task is
+   state-only, so the observation already contains the exact answer. That is why noise robustness
+   reduces to a one-line filter, why memory buys nothing, and why capacity buys nothing. The claim
+   we can defend is *"a world model buys nothing when the observation is already the answer"* —
+   which immediately specifies the experiment that would falsify it (§3.2).
+4. One claim was **retracted** mid-campaign (observation robustness) because the harness was
    unfair in favour of my own hypothesis. The retraction, the mechanism, and the control that
-   killed it are all written up. That is a feature of the log, not an embarrassment.
-4. Two holes I am not hiding: DreamerV3 has **one run** behind it, and the task has **no
-   combinatorial structure**, so the most interesting version of the thesis is untested.
-5. The ask: GPU budget for 3.1 (reward-sparsity ladder) and 3.2 (partial observability). 3.1 is
-   cheap and turns the surviving claim into a curve; 3.2 is where a world model should finally win
-   on its own terms — and the memory baselines that make that comparison fair already exist.
+   killed it are all written up — including **figure 2B**, where the filter's measured gain matches
+   `σ√(α/(2−α))` with no fitted parameter. That is a feature of the log, not an embarrassment.
+5. The hole I am not hiding: the task has **no combinatorial structure**, so the version of the
+   thesis in the project's own pitch (multi-waypoint TSP) is untested. (The other hole — DreamerV3
+   at n=1 — closes the night before the meeting.)
+6. The ask: GPU budget for 3.1 (reward-sparsity ladder) and 3.2 (partial observability, ideally
+   straight to depth-camera-only). 3.1 is cheap and turns the surviving claim into a curve; 3.2 is
+   the direct test of the sentence in point 3 — and the memory baselines that make that comparison
+   fair already exist and are already null on the easy version.
