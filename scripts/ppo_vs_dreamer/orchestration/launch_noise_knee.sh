@@ -160,8 +160,53 @@ case "${1:-}" in
       run_ckpt ppo-match-s2 "$C/match_pol_lrdecay/ppo/2/checkpoints/best.zip" "$s"
       run_ckpt drm-316k     resume_ckpts/best_316k_99pct.ckpt                 "$s" dreamer
     done ;;
+  # E12c -- THE MECHANISM PROBE, and potentially the end of the robustness axis.
+  #
+  # Standing after the scripted control: at sigma=8 the memoryless law scores
+  # 0/100, PPO 15.8%, DreamerV3 40.0%. The explanation on offer is that the
+  # RSSM integrates a corrupted target estimate over time. That is a claim
+  # about TEMPORAL FILTERING, not about model-based RL, and filtering is one
+  # scalar of state -- so it is testable without training anything.
+  #
+  # Each cell is the same hand-written pursuit law plus an EMA on the observed
+  # target world position, alpha smaller = heavier smoothing. Read against
+  # scripted-unfiltered 0%, PPO 15.8%, Dreamer 40.0%:
+  #   any alpha reaches ~40% at sigma=8 -> E12 is a COMPLETE null. DreamerV3's
+  #       last surviving advantage is reproducible by a one-line filter on a
+  #       controller with no learning at all, so it cannot be evidence for a
+  #       world model. This is the outcome a 4-episode smoke already suggests
+  #       (alpha=0.3 scored 2/4 at sigma=8), hence running it properly.
+  #   all alphas stay near 0% -> naive filtering is not what Dreamer is doing
+  #       and the latent-filtering claim survives a real attempt to kill it.
+  # The sigma=0 cell is not padding: if the filter costs clean capture it is
+  # not a free lunch, and the honest statement becomes a lag/noise tradeoff
+  # rather than "a filter is all you need".
+  ema)
+    for a in 0.1 0.2 0.3 0.5; do
+      out="$OUT/scripted-ema${a}_tp8.0"
+      if [ -f "$out/eval.csv" ]; then echo "SKIP ema$a @8"; continue; fi
+      mkdir -p "$out"
+      nohup ./venv/bin/python scripts/eval.py --algo scripted --scripted-ema "$a" \
+        --episodes "$EPISODES" --seed-base "$SEED_BASE" --out-dir "$out" \
+        --obs-noise-std 8.0 --obs-noise-dims "$DIMS" > "$out/run.log" 2>&1 &
+      echo "launched scripted-ema${a} @ sigma=8 pid $!"; sleep 2
+    done ;;
+  ema2)
+    # The two cells that decide whether the filter is free: does it also hold
+    # at the sigma where the learned policies are still fine, and does it cost
+    # anything on the clean task?
+    for spec in "0.3 4.0" "0.1 4.0" "0.3 0.0"; do
+      set -- $spec; a="$1"; s="$2"
+      out="$OUT/scripted-ema${a}_tp${s}"
+      if [ -f "$out/eval.csv" ]; then echo "SKIP ema$a @$s"; continue; fi
+      mkdir -p "$out"
+      nohup ./venv/bin/python scripts/eval.py --algo scripted --scripted-ema "$a" \
+        --episodes "$EPISODES" --seed-base "$SEED_BASE" --out-dir "$out" \
+        --obs-noise-std "$s" --obs-noise-dims "$DIMS" > "$out/run.log" 2>&1 &
+      echo "launched scripted-ema${a} @ sigma=$s pid $!"; sleep 2
+    done ;;
   # Only worth spending on if Dreamer is still healthy at sigma=8, i.e. if its
   # knee is genuinely further out than PPO's rather than in the same place.
   tail)    for s in 12.0 16.0; do run dreamer "$s"; run ppo "$s"; done ;;
-  *) echo "usage: $0 {ppo|dreamer|tail}"; exit 2 ;;
+  *) echo "usage: $0 {ppo|dreamer|knee-seeds|ema|ema2|tail}"; exit 2 ;;
 esac

@@ -220,23 +220,63 @@ class ScriptedPursuitPolicy:
     noise and latency reach it identically. Imported from tools/run_baselines
     rather than reimplemented, so the baseline cannot drift from the one every
     other comparison in the campaign uses.
+
+    `ema` > 0 adds the ONE piece of machinery worth isolating (E12c). The
+    measured result is that this law scores 0/100 at sigma=8 where DreamerV3
+    scores 40%, and the standing explanation is that the RSSM integrates a
+    corrupted target estimate over time while a stateless law must act on one
+    noisy frame. A first-order low-pass is the cheapest possible version of
+    exactly that: one scalar of state, no learning, no dynamics model. If
+    --scripted-ema recovers most of the 0% -> 40% gap, then what the world
+    model buys under noise is reproducible by a single filter coefficient; if
+    it does not, the RSSM does something a low-pass cannot and the
+    latent-filtering claim finally has content. Either way the mechanism stops
+    being a guess -- and note that `mean_action_change` already rules out the
+    other obvious story, since at sigma=8 this law is the SMOOTHEST arm in the
+    table (0.81 vs PPO's 1.65) and still the worst.
+
+    The filter runs on the target's WORLD position, not on the relative vector
+    the observation carries. Relative position changes because the drone moves,
+    so smoothing it directly would lag the pursuer's own motion and handicap
+    the control arm for a reason unrelated to noise. Drone position (dims 0:3)
+    is not perturbed in these cells, so reconstructing world target =
+    drone_pos + rel_pos, smoothing that, and converting back is both
+    legitimate and what an engineer would actually build.
     """
 
-    def __init__(self) -> None:
+    _REL = slice(9, 12)   # target position relative to the drone
+    _POS = slice(0, 3)    # drone world position (unperturbed in these cells)
+
+    def __init__(self, ema: float = 0.0) -> None:
         sys.path.insert(0, str(PROJECT_ROOT / "tools"))
         from run_baselines import pursuit_action
         self._act = pursuit_action
+        self.ema = float(ema)
+        self._filt: np.ndarray | None = None
 
     def reset(self) -> None:
-        pass  # stateless by construction -- that is the entire point
+        # Stateless by construction unless an EMA is requested -- and then the
+        # state is exactly one 3-vector, which must not survive an episode
+        # boundary or the first steps of every episode chase a stale target.
+        self._filt = None
 
     def act(self, obs: dict) -> np.ndarray:
-        return self._act(obs)
+        if self.ema <= 0.0:
+            return self._act(obs)
+        state = np.asarray(obs["state"], dtype=np.float64).copy()
+        world = state[self._POS] + state[self._REL]
+        if self._filt is None:
+            self._filt = world            # no warm-up bias toward the origin
+        else:
+            self._filt = self.ema * world + (1.0 - self.ema) * self._filt
+        state[self._REL] = self._filt - state[self._POS]
+        return self._act({**obs, "state": state.astype(np.float32)})
 
 
-def load_policy(checkpoint: str, algo: str, device: str, dreamer_run_config: str | None):
+def load_policy(checkpoint: str, algo: str, device: str, dreamer_run_config: str | None,
+                scripted_ema: float = 0.0):
     if algo == "scripted":
-        return ScriptedPursuitPolicy(), algo
+        return ScriptedPursuitPolicy(ema=scripted_ema), algo
     if algo == "auto":
         algo = "ppo" if checkpoint.endswith(".zip") else "dreamer_v3"
     if algo == "ppo":
@@ -268,6 +308,13 @@ def main() -> None:
     ap.add_argument("--obs-noise-dims", default="target_pos",
                     help="target_pos | target | own | all | comma-separated dim list")
     ap.add_argument("--obs-latency-steps", type=int, default=0)
+    # E12c: the mechanism probe. Only meaningful with --algo scripted; adding
+    # one scalar of filter state to an otherwise stateless law isolates
+    # "integrates the estimate over time" from "has a learned world model".
+    ap.add_argument("--scripted-ema", type=float, default=0.0,
+                    help="scripted only: EMA coefficient alpha in (0,1] on the observed "
+                         "target WORLD position. 1.0 = no filtering (identical to 0.0), "
+                         "smaller = heavier smoothing and more lag.")
     ap.add_argument("--episodes", type=int, default=100)
     ap.add_argument("--seed-base", type=int, default=EVAL_SEED_BASE)
     ap.add_argument("--device", default="cpu")
@@ -276,13 +323,21 @@ def main() -> None:
     args = ap.parse_args()
     if args.algo != "scripted" and not args.checkpoint:
         ap.error("--checkpoint is required unless --algo scripted")
+    if args.scripted_ema and args.algo != "scripted":
+        # Silently ignoring it would let a filtered cell be filed as an
+        # unfiltered one, which is precisely the class of bug that produced
+        # the E12 retraction.
+        ap.error("--scripted-ema only applies to --algo scripted")
 
-    policy, algo = load_policy(args.checkpoint, args.algo, args.device, args.dreamer_run_config)
+    policy, algo = load_policy(args.checkpoint, args.algo, args.device,
+                               args.dreamer_run_config, scripted_ema=args.scripted_ema)
 
     # The dims go in the tag: two runs with the same sigma but different dims
-    # are different experiments, and one of them is the known artifact.
+    # are different experiments, and one of them is the known artifact. The EMA
+    # goes in for the same reason -- a filtered control is not the control.
     scenario_tag = (f"tb-{args.target_behavior}_noise-{args.obs_noise_std}"
-                     f"@{args.obs_noise_dims}_lat-{args.obs_latency_steps}")
+                     f"@{args.obs_noise_dims}_lat-{args.obs_latency_steps}"
+                     + (f"_ema-{args.scripted_ema}" if args.scripted_ema else ""))
     out_dir = Path(args.out_dir) if args.out_dir else Path(
         f"results/ppo_vs_dreamer/generalization/{algo}/{scenario_tag}"
     )
