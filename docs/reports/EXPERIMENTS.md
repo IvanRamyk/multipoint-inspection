@@ -694,10 +694,54 @@ train on `nearspawn`, eval on unmodified `chase_pursuit_big_v3`. 1.5M env_steps.
 its own `num_params` into `run_info.json`, so the matching is auditable rather than asserted.
 
 **Status.** Running. Baseline for comparison is `cap/rep1` at `net_arch 256,256` = 140,807 params,
-**74.7%** over 3 seeds (85 / 77 / 62).
+**76.7%** over 3 seeds (85 / 77 / 68).
+
+### E9b — the better framing: match the *deployment* requirement, not the checkpoint
+
+Asked by the human, and it is the sharper question: equalise **what has to run on the aircraft**.
+Training params answer the wrong question, because **54% of DreamerV3's trainable params are never
+flown**. Acting on a real observation needs `encoder → rssm.recurrent_model →
+rssm.representation_model → actor`. The decoder (`observation_model`), `reward_model`,
+`continue_model`, `critic`, `target_critic`, and the RSSM *prior* (`transition_model` — used to
+imagine, not to act) are all training-only. Symmetrically, PPO flies only its `pi` trunk and action
+head, never its critic.
+
+| | onboard params | latency/step | share of the 33.3 ms tick | peak RSS | capture |
+|---|---|---|---|---|---|
+| PPO `cap/rep1` (256,256) | **70,662** | **0.18 ms** | **0.5%** | 559 MB | 76.7% |
+| PPO `match_pol` (1024,1024) | 1,069,062 | 0.26 ms | 0.8% | 639 MB | *running* |
+| PPO `match_tot` (2208,2208) | 4,919,430 | 0.71 ms | 2.1% | 784 MB | *running* |
+| **DreamerV3-S** | 4,479,494 | 1.44 ms | 4.3% | 835 MB | **99.3%** |
+
+Measured by `scripts/analysis/deploy_footprint.py` (one subprocess per arm, so peak RSS is
+attributable to that arm; latency via the shared harness's `timed_eval`, timed around `act()`
+only). Two matchings land on top of each other by construction and one by luck: `match_pol`'s
+actor (1,069,062) matches Dreamer's actor (1,053,702) to **1.5%**, and `match_tot`'s whole
+inference path (4,919,430) matches Dreamer's (4,479,494) to **10%** *and* its peak RSS to within
+51 MB. So `match_tot` is the genuine equal-hardware arm.
+
+**What this changes.** *Hardware is not the binding constraint on this task, for either algorithm.*
+One control tick at 30 Hz is 33.3 ms; the most expensive policy here uses **4.3%** of it. So
+DreamerV3's 23-point advantage is **not** bought with deployment cost you would pay for in flight —
+it is bought with *training* cost (the world model, the imagination rollouts, the GPU). At
+inference the world model is free, because it is not there.
+
+Two consequences worth keeping separate:
+- **If you are deployment-constrained**, PPO is the striking result rather than the loser:
+  **70,662 params at 0.18 ms** — microcontroller-class, 63× fewer flown params than Dreamer — for
+  76.7%. Dreamer needs 63× the parameters and 8× the latency to buy the last 23 points.
+- **If you are not** (and at 4.3% of budget, nobody here is), the comparison is correctly settled
+  on success rate, sample efficiency and reward-engineering burden — which is what E6–E8 measure,
+  and where DreamerV3 wins.
+
+Note also that parameter count predicts latency badly *across* architectures: `match_tot` has
+**10% more** flown params than Dreamer and runs **2× faster**, because Dreamer's recurrent step is
+sequential and must run on every tick while PPO's MLP is a single batched forward. Any claim of
+"equal hardware requirements" based on params alone would have got this backwards.
 
 **Artifacts.** `results/ppo_vs_dreamer/cap/{match_pol,match_tot}/`; launcher
-`results/ppo_vs_dreamer/orchestration/launch_match.sh` (carries the full derivation in comments).
+`results/ppo_vs_dreamer/orchestration/launch_match.sh` (carries the full derivation in comments);
+footprint measurement `scripts/analysis/deploy_footprint.py`.
 
 ---
 
