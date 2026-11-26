@@ -150,33 +150,53 @@ def _cell_capture(cell_dir: Path) -> float:
 # ---------------------------------------------------------------------------
 
 
+def _num_params(run_dir: Path) -> int | None:
+    """Trainable parameter count as the trainer itself recorded it."""
+    import json
+
+    try:
+        return int(json.loads((run_dir / "run_info.json").read_text())["num_params"])
+    except Exception:
+        return None
+
+
+def _plot_arm(ax, label: str, pattern: str, colour: str, ls: str, grid: np.ndarray, min_pts: int = 3, show_params: bool = False) -> None:
+    """Cross-seed mean curve + min..max band for one arm, onto `grid`."""
+    run_dirs = sorted(p for p in ROOT.glob(pattern) if p.is_dir())
+    curves, params = [], set()
+    for d in run_dirs:
+        xs, ys = _curve(d)
+        if xs.size >= min_pts:
+            curves.append((xs, ys))
+            if (n := _num_params(d)) is not None:
+                params.add(n)
+    if not curves:
+        MISSING.append(f"arm '{label}' ({pattern}) — no usable runs")
+        return
+    # Step-hold interpolation onto the shared grid: a seed contributes only
+    # inside the budget it actually ran, so a short seed cannot drag the
+    # mean down at steps it never reached.
+    stack = np.full((len(curves), grid.size), np.nan)
+    for i, (xs, ys) in enumerate(curves):
+        inside = (grid >= xs[0]) & (grid <= xs[-1])
+        stack[i, inside] = np.interp(grid[inside], xs, ys)
+    with np.errstate(invalid="ignore"):
+        mean = np.nanmean(stack, axis=0)
+        lo, hi = np.nanmin(stack, axis=0), np.nanmax(stack, axis=0)
+    ok = np.isfinite(mean)
+    tag = f"{label}  (n={len(curves)})"
+    if show_params and len(params) == 1:
+        tag = f"{label} — {next(iter(params)) / 1e6:.2f}M params  (n={len(curves)})"
+    ax.plot(grid[ok], 100 * mean[ok], ls, color=colour, lw=2.0, label=tag)
+    ax.fill_between(grid[ok], 100 * lo[ok], 100 * hi[ok], color=colour, alpha=0.15, lw=0)
+
+
 def figure1(out_dir: Path) -> None:
     fig, ax = plt.subplots(figsize=(7.4, 4.4))
     grid = np.logspace(np.log10(2e4), np.log10(2.05e6), 400)
 
     for label, pattern, colour, ls in FIG1_ARMS:
-        run_dirs = sorted(p for p in ROOT.glob(pattern) if p.is_dir())
-        curves = []
-        for d in run_dirs:
-            xs, ys = _curve(d)
-            if xs.size >= 3:
-                curves.append((xs, ys))
-        if not curves:
-            MISSING.append(f"fig1 arm '{label}' ({pattern}) — no usable runs")
-            continue
-        # Step-hold interpolation onto the shared grid: a seed contributes only
-        # inside the budget it actually ran, so a short seed cannot drag the
-        # mean down at steps it never reached.
-        stack = np.full((len(curves), grid.size), np.nan)
-        for i, (xs, ys) in enumerate(curves):
-            inside = (grid >= xs[0]) & (grid <= xs[-1])
-            stack[i, inside] = np.interp(grid[inside], xs, ys)
-        with np.errstate(invalid="ignore"):
-            mean = np.nanmean(stack, axis=0)
-            lo, hi = np.nanmin(stack, axis=0), np.nanmax(stack, axis=0)
-        ok = np.isfinite(mean)
-        ax.plot(grid[ok], 100 * mean[ok], ls, color=colour, lw=2.0, label=f"{label}  (n={len(curves)})")
-        ax.fill_between(grid[ok], 100 * lo[ok], 100 * hi[ok], color=colour, alpha=0.15, lw=0)
+        _plot_arm(ax, label, pattern, colour, ls, grid)
 
     ax.set_xscale("log")
     ax.set_xlabel("environment steps (env.step() calls × envs × action repeat)")
@@ -315,6 +335,59 @@ def figure2(out_dir: Path) -> None:
     plt.close(fig)
 
 
+# ---------------------------------------------------------------------------
+# Figure 3 — equal parameter count
+# ---------------------------------------------------------------------------
+
+# (label, dir glob, colour, linestyle, min eval points, append measured params)
+# DreamerV3's own run_info.json predates the parameter audit, so its count is
+# written into the label from E9b's direct measurement (9,703,xxx trainable,
+# of which 4,479,494 are on the acting path) rather than read off disk. Every
+# PPO count IS read off disk, from the trainer's own run_info.json.
+FIG3_ARMS = [
+    ("DreamerV3-S, unmodified reward — 9.70M params (4.48M acting)", "runs/dreamer_v3/*", "#1f77b4", "-", 3, False),
+    ("PPO + shaping", "cap/match_tot/ppo/*", "#ff7f0e", "-", 3, True),
+    ("PPO + shaping", "cap/match_pol/ppo/*", "#9467bd", "-", 3, True),
+    ("PPO + shaping", "cap/rep1_purev3/ppo/*", "#2ca02c", "--", 3, True),
+    ("PPO, unmodified reward [RUNNING]", "cap/purereward_big/ppo/*", "#d62728", ":", 2, True),
+]
+
+
+def figure3(out_dir: Path) -> None:
+    fig, ax = plt.subplots(figsize=(7.8, 4.6))
+    grid = np.logspace(np.log10(2e4), np.log10(2.05e6), 400)
+
+    for label, pattern, colour, ls, min_pts, show_params in FIG3_ARMS:
+        _plot_arm(ax, label, pattern, colour, ls, grid, min_pts=min_pts, show_params=show_params)
+
+    ax.set_xscale("log")
+    ax.set_xlabel("environment steps (env.step() calls × envs × action repeat)")
+    ax.set_ylabel("capture rate  (%, 100-episode held-out set)")
+    ax.set_ylim(-3, 104)
+    ax.set_xlim(2e4, 2.1e6)
+    ax.grid(alpha=0.25, which="both", lw=0.5)
+    ax.set_title(
+        "Equal parameter count does not close the gap:\nPPO at DreamerV3's size is worse than PPO at 1/70th of it",
+        fontsize=11,
+    )
+    ax.legend(loc="center left", fontsize=7.8, framealpha=0.95)
+    fig.text(
+        0.01,
+        0.015,
+        "Parameter counts are the trainer's own `num_params` (PPO) and E9b's direct audit (DreamerV3). Line = cross-seed mean,\n"
+        "band = min..max. READ THE REWARD COLUMN: only the blue and red arms run on the unmodified reward — every arm marked\n"
+        "'+ shaping' is handed two hand-written terms DreamerV3 never receives. So the orange/purple/green curves are an upper\n"
+        "bound on PPO at that size, not a like-for-like comparison against blue; red is the like-for-like one and is still training.",
+        fontsize=6.6,
+        va="bottom",
+        color="#444444",
+    )
+    fig.tight_layout(rect=(0, 0.115, 1, 1))
+    for ext in ("png", "pdf"):
+        fig.savefig(out_dir / f"fig3_equal_parameter_count.{ext}", dpi=300)
+    plt.close(fig)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out-dir", default="results/figures")
@@ -325,6 +398,7 @@ def main() -> None:
 
     figure1(out_dir)
     figure2(out_dir)
+    figure3(out_dir)
 
     print(f"wrote figures to {out_dir}")
     for p in sorted(out_dir.glob("fig*")):
