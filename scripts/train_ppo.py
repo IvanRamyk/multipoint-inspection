@@ -250,6 +250,12 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
                         "the direct test of whether uncorrelated exploration is the cause.")
     p.add_argument("--sde-sample-freq", type=int, default=-1,
                    help="Resample the gSDE noise matrix every N steps (-1 = once per rollout).")
+    p.add_argument("--lr-schedule", choices=["constant","linear"], default="constant",
+                   help="linear decays the LR to 0 over training — standard PPO practice and "
+                        "absent from every run so far.")
+    p.add_argument("--target-kl", type=float, default=None,
+                   help="Early-stop an update once mean KL exceeds this, guarding against the "
+                        "destructive large steps that 256 minibatches x 10 epochs invite.")
     p.add_argument("--vecnormalize", action="store_true",
                    help="Running-mean/std normalisation of observations AND rewards (SB3 "
                         "VecNormalize). The raw obs mixes absolute positions up to +-55 m with "
@@ -515,6 +521,8 @@ def main() -> None:
             "ent_coef": args.ent_coef,
             "vf_coef": args.vf_coef,
             "max_grad_norm": args.max_grad_norm,
+            "lr_schedule": args.lr_schedule,
+            "target_kl": args.target_kl,
             "use_sde": args.use_sde,
             "sde_sample_freq": args.sde_sample_freq,
             "vecnormalize": args.vecnormalize,
@@ -544,10 +552,15 @@ def main() -> None:
         vec_env = VecNormalize(vec_env, norm_obs=True, norm_reward=True, clip_obs=10.0)
         vecnorm = vec_env
 
+    lr = args.learning_rate
+    if args.lr_schedule == "linear":
+        _lr0 = float(args.learning_rate)
+        lr = lambda progress_remaining: progress_remaining * _lr0
+
     model = PPO(
         "MultiInputPolicy",
         vec_env,
-        learning_rate=args.learning_rate,
+        learning_rate=lr,
         n_steps=args.n_steps,
         batch_size=args.batch_size,
         n_epochs=args.n_epochs,
@@ -559,6 +572,7 @@ def main() -> None:
         max_grad_norm=args.max_grad_norm,
         use_sde=args.use_sde,
         sde_sample_freq=args.sde_sample_freq,
+        target_kl=args.target_kl,
         policy_kwargs={"net_arch": {"pi": net_arch, "vf": net_arch}},
         seed=args.seed,
         device=args.device,

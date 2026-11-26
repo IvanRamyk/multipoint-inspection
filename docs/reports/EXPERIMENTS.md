@@ -20,7 +20,8 @@ pursuit law is hand-coded. A scripted lead-pursuit controller is the reference b
 | E4 | chase-pursuit (65 m far-spawn) | Aug 31–Sep 1 | cf2x | state+depth | ~1 m | ~2 m/s | S | 2.2% (3 seeds) | genuine **active pursuit** but undertrained (align 0.13 < 0.48) — clean negative |
 | E5 | **chase-big (redesign)** | Sep 2026 | primitive_drone ~45 cm | **state-only** | 1.2 m | ~2 m/s | S | **99.3%** (500 ep, 0 crashes) | **SOLVED** — matches tuned scripted on success, faster + safer |
 | E6 | **PPO vs DreamerV3** | Oct 2026 | primitive_drone ~45 cm | state-only | 1.2 m | ~2 m/s | S vs PPO-MLP | Dreamer 99% / PPO 3–10% (3 seeds, 2M steps) | six explanations for the gap tested and all refuted |
-| E7 | PPO with its own tuning | Nov 2026 | primitive_drone ~45 cm | state-only | 1.2 m | ~2 m/s | PPO-MLP | **26.3% ±11.5%** (3 seeds; best run 38%) | needs a hand-written pursuit term to reach 1/4 of Dreamer, and is unstable (2–38%) |
+| E7 | PPO with its own tuning | Nov 2026 | primitive_drone ~45 cm | state-only | 1.2 m | ~2 m/s | PPO-MLP | 26.3% ±11.5% (3 seeds) | **superseded by E8** — ceiling was my own `action_repeat=4`, not PPO |
+| E8 | **PPO at full 30 Hz control** | Nov 2026 | primitive_drone ~45 cm | state-only | 1.2 m | ~2 m/s | PPO-MLP | **72.7% ±12%** (3 seeds; 85/62/71) | capacity refuted; `action_repeat=1` is the lever. E6/E7 ceilings **retracted** |
 
 **Arc of best success:** 2% (original cf2x vision task) → 70% (curriculum) → *(reframe: loiter vs
 pursuit)* → 77% → 94% → 97% → **99.3%** (realistic redesign).
@@ -220,6 +221,15 @@ Analysis tooling in `scripts/analysis/`. *(Videos/checkpoints/trajectories are g
 ---
 
 ## E6 — PPO vs DreamerV3 (same task, same reward, shared artifact format)
+
+> **SUPERSEDED IN PART BY E8 — read E8 before quoting anything from here.** E6's measurements
+> stand, and its headline (PPO 3–10% on the unmodified reward at 2M steps, `action_repeat=1`) is
+> still correct as stated. What does **not** stand is the generalisation E6 and E7 invited: that
+> *PPO cannot reach a presentable number on this task*. E8 gets PPO to **72.7% ± 12%** on the
+> same unmodified eval task. The blocker was `action_repeat=4` — a knob **I introduced myself** in
+> E7 step 2 to cure VecNormalize's crashes, which then stayed in every subsequent recipe and
+> silently capped capture. Read E6's six refutations as still-valid refutations of *their own*
+> hypotheses, not as evidence about PPO's ceiling.
 
 **Question.** DreamerV3 solves `chase_pursuit_big_v3.yaml` at 99.3% (E5). Does a standard
 model-free baseline (PPO) solve the SAME task — same env, same reward, same observation/action
@@ -475,6 +485,14 @@ eval_common}.py`, `scripts/analysis/ppo_vs_dreamer_analysis.py`.
 
 ## E7 — Making PPO work (PPO-tuned reward — **separately labelled**)
 
+> **SUPERSEDED BY E8.** The verdict below ("PPO needs a bespoke shaping term … to reach a quarter
+> of that") is **wrong**, and wrong because of a mistake of mine inside this very entry. Step 2 of
+> the cumulative stack adds `action_repeat=4`; it cured the crashes, so I kept it, and because the
+> stack is *cumulative* every later rung inherited it. Removing it — changing nothing else —
+> takes the step-7 recipe from 26% to **72.7% ± 12%** (E8). The reward-shaping findings in this
+> entry (potential shape, terminal gradient, Gaussian rejection) survive; the ceiling claim and
+> the instability claim do not.
+
 **Question.** E6 established that PPO reaches 3–10% where DreamerV3 reaches 99%, and killed six
 explanations for the gap. Separate question, asked by the human: **can PPO be made to produce a
 presentable number at all**, if it is allowed its own tuning — the way the reward in E1–E5 was
@@ -547,6 +565,88 @@ wrappers and flags in `scripts/train_ppo.py`; configs `chase_pursuit_big_{nearsp
 
 ---
 
+## E8 — PPO at 73%: `action_repeat` was the blocker all along
+
+**Question.** The human rejected E6/E7's verdict outright — *"I think we tried badly; maybe the
+model size needs changing; prove PPO to a good result, it's definitely possible."* Two concrete
+capacity/optimisation suspects had genuinely never been varied in E6 or E7: the **network size**
+(PPO's 140k params vs DreamerV3-S's 4.4M) and the **minibatch size** (`batch_size=64` against a
+16384-step rollout = 256 minibatches × 10 epochs = **2560 gradient steps per update**, far outside
+the usual 4–32 minibatches — my own misconfiguration). So: is PPO's ceiling on this task a
+capacity limit, an optimisation-noise limit, or neither?
+
+**Setup.** Every arm starts from E7's best recipe (step 7: VecNormalize + closing-speed 1.0 +
+proximity potential `exp` coef 200 scale 1.0, trained on `chase_pursuit_big_nearspawn.yaml`) and
+changes **exactly one** knob. `--eval-config-path configs/target/chase_pursuit_big_v3.yaml`
+throughout, so every number below is scored on the **unmodified v3 task at the unmodified 1.2 m
+catch radius** by the shared harness. 1.0–1.2M env_steps, local CPU, 4 envs, `n_steps=4096`.
+
+| arm | changed knob | n seeds | capture (FINAL, mean±sd) | crash | timeout | min_dist |
+|---|---|---|---|---|---|---|
+| `net512` | `net_arch` 256,256 → 512,512 | 1 | 9% | 10% | 81% | 9.3 m |
+| `net1024` | `net_arch` → 1024,1024 | 1 | 9% | 5% | 86% | 6.1 m |
+| `batch512` | `batch_size` 64 → 512 | 1 | 14% | **0%** | 86% | **2.8 m** |
+| `combo` | batch 512 + closing 2.0 | 3 | 27.7% ± 7% | 11% | 62% | 7.8 m |
+| `rep2` | + `action_repeat` 4 → **2** | 3 | 17.7% ± 11% | 9% | 74% | 6.3 m |
+| **`rep1`** | + `action_repeat` 4 → **1** | **3** | **72.7% ± 12%** | 13% | **14%** | — |
+| `rep1_purev3` | `rep1`, but trained on v3 directly (no spawn curriculum) | 1 | 14% (@840k) | 4% | 82% | 3.4 m |
+
+Per-seed `rep1`: **85% / 62% / 71%**.
+
+**Result.**
+
+- **Capacity is refuted, and refuted in the wrong direction.** 512-wide and 1024-wide nets both
+  scored *worse* than the 256-wide baseline (9% vs ~22%). PPO was never parameter-starved; the
+  human's leading hypothesis was wrong, but asking it was what forced the sweep that found the
+  real cause.
+- **The real cause was my own `action_repeat=4`.** Capture is monotone in decision rate —
+  **repeat 4 → 14–28%, repeat 2 → 11–18%, repeat 1 → 72.7%**. At 30 Hz, holding one command for
+  4 steps is 133 ms of open loop; at ~3 m/s that is **~40 cm of travel per decision against a
+  1.2 m catch sphere**. The agent literally cannot steer finely enough to close the last metre,
+  which is exactly the "stalls near contact" symptom E7 spent six rungs attributing to reward
+  shape. I added `action_repeat=4` in E7 step 2 to cure VecNormalize's 97% crash rate, it worked
+  for that, and then — because the stack was cumulative — it silently capped every later rung.
+- **The learning curve is a phase transition, not a plateau.** Seed 1: 1% @600k → 12% @700k →
+  26% @800k → **78% @900k** → 85% @1.0M. Everything before 800k looks exactly like E6's "PPO
+  doesn't learn this". Any budget that stopped at 800k would have reproduced the old negative
+  result — which is what E6's 2M-step runs did, with repeat=1 but without the shaping.
+- **`batch512` was the clue that pointed at the terminal metres.** It reached `min_dist` **2.8 m
+  at 0% crashes** — by far the tightest, safest approach in the campaign — while still capturing
+  only 18%. "Arrives close, reliably, and can't finish" is a *control-resolution* signature, not
+  a reward signature. That reading is what prompted testing the decision rate.
+- **The spawn curriculum is load-bearing.** `rep1_purev3` trains on the real 55 m spawn and sits
+  at 14% @840k, versus 26% for curriculum-trained `rep1` at the same step. Note the direction of
+  the transfer: `rep1` *trains* at a 15 m spawn and *evaluates* at 55 m, so 73% is a genuine
+  generalisation result, not a restatement of its training distribution.
+- **The remaining 27% is not near-misses.** `rep1`'s failures split 14% timeout / 13% crash with a
+  mean `min_distance` of 20 m, which at 85% capture means the failing episodes end ~130 m away.
+  PPO's residual failure mode is *losing the target entirely*, not missing the sphere.
+
+**Verdict.** PPO reaches **72.7% ± 12%** on the unmodified v3 task — not the 3–10% of E6 nor the
+26% of E7. **E6's and E7's ceiling claims are retracted.** The corrected comparison is narrower
+and more interesting than the old one: DreamerV3 reaches **99.3–99.5%** on the *unmodified reward*
+with **0% crashes** and no curriculum; PPO reaches **~73%** but only with a hand-written
+closing-speed term, a proximity potential, a spawn curriculum, and full 30 Hz control, and it
+still loses the target outright in ~1 episode in 4. So the finding is **not** "model-free can't do
+this" — it is *"a world model buys the last 25 points, the crash-free margin, and the freedom from
+reward engineering"*. That is a defensible claim about model-based RL. The old one was an artefact
+of my own hyperparameter.
+
+**Process lesson (the important one).** The negative result was mine, not PPO's. A *cumulative*
+fix stack is an experimental-design trap: each rung is justified against the rung below it, so a
+knob that helps at step 2 and hurts from step 4 onward is structurally invisible — it is never
+again the variable under test. And I never re-ablated it, because by then it had stopped looking
+like a choice and started looking like part of the setup. E6 ran six careful refutations and all
+six were aimed at *the algorithm*; none at *my own configuration*. The human's "we tried badly"
+was a better prior than my six refutations.
+
+**Artifacts.** `results/ppo_vs_dreamer/cap/{net512,net1024,batch512,combo,rep2,rep1,rep1_purev3,rep1_long}/`
+(gitignored). Cross-seed aggregation (FINAL vs BEST, never single-best):
+`scripts/analysis/cap_summary.py`. Launchers under
+`results/ppo_vs_dreamer/orchestration/launch_rep1{,_long}.sh`.
+
+---
+
 ## Cross-cutting lessons
 
 1. **Categorize the failure MODE, don't chase the success number.** The "97% precision ceiling"
@@ -569,7 +669,14 @@ wrappers and flags in `scripts/train_ppo.py`; configs `chase_pursuit_big_{nearsp
    the start — checked by reading sheeprl's own `policy_step` arithmetic first, not assumed.
    Retrofitting a shared x-axis after the fact is how two training curves quietly stop meaning the
    same thing.
-7. **A historical "solved" result is rarely one clean run.** E6's DreamerV3 backfill found the real
+7. **Re-ablate your own fixes, especially inside a cumulative stack.** E7 added `action_repeat=4`
+   at step 2 to stop VecNormalize crashing, every later rung inherited it, and it capped capture at
+   ~26% for six rungs while the search looked for the cause in the reward (E8). In a cumulative
+   stack each rung is only ever tested against the rung below, so a knob that helps early and hurts
+   later is structurally invisible. Before publishing a negative result, re-run the baseline recipe
+   with each of your *own* additions removed one at a time — the one-knob-at-a-time discipline has
+   to apply to the fixes, not just the hypotheses.
+8. **A historical "solved" result is rarely one clean run.** E6's DreamerV3 backfill found the real
    99.3% result was a 4-run curriculum chain across 3 configs, not a single from-scratch training —
    checked against `runs.jsonl`/`journal.md`, not assumed from the headline number. Reusing a
    checkpoint-chain result as a baseline requires re-deriving what it actually cost, not just citing
