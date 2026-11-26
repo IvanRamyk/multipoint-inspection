@@ -188,3 +188,19 @@ Root cause of the three dead runs: scripts/eval.py defaults --dreamer-run-config
 Launcher moved out of /tmp into scripts/ppo_vs_dreamer/orchestration/launch_robust.sh with the rationale, the precommitted reading rule, and an eval.csv idempotence guard. Added a *clean* cell for BOTH algos on the identical 100 seeds (base 777000): E12 must report degradation against each algorithm own clean baseline, not absolutes, because the clean baselines differ (PPO s5 100%, Dreamer 99.3%).
 
 Now running: dreamer_{clean,evasive,noise05,lat3} + ppo_clean, 100 eps each. PPO half already in: evasive 100%, lat3 100%, noise05 34% (65% timeout). noise05 is the cell that decides the experiment.
+- `2026-11-26T18:34:26Z` E14 (wall-clock axis): claim 2 was reported on the only axis that favours the hypothesis.
+
+env_steps is the right axis only if a sample is the scarce resource. Measured both (scripts/analysis/wallclock.py):
+
+  throughput  PPO 373 env steps/s on a SHARED laptop CPU
+              Dreamer 5.4 env steps/s on a DEDICATED vast.ai GPU   -> 69x
+  to solved   PPO median 0.94 h (10/11 seeds hold >=90% to the end)
+              Dreamer 27.4 h (summed resume chain)                 -> PPO 29x faster
+  samples     matched criteria (both stable >=90%): Dreamer 3.5x (326k vs 1125k)
+              Dreamer-flattering (first touch 64k vs PPO stable):  17.6x
+
+Hardware asymmetry runs in Dreamer's favour, so PPO's wall-clock win is a conservative bound. Mechanism: sps_env_interaction is 423/s, so the simulator is NOT the bottleneck -- ~99% of Dreamer's wall time is world-model gradient work.
+
+Break-even (matched criteria): Dreamer only wins wall-clock once ONE env step costs > 76 ms of real time. This sim is ~2.4 ms (31x below). A real drone at 30 Hz is 33 ms -- STILL below. So sample efficiency does not convert into fewer hours here even on real hardware; its real value is the NON-time cost of a sample (batteries, airframes, crashes, human supervision). The criterion matters enormously: the flattering criterion drops break-even to 11 ms and would flip the real-drone verdict to Dreamer. Matched is reported as primary for exactly that reason.
+
+Also found: Dreamer touches 90% at 64k but then oscillates 72-100% and only stabilises at 326k. PPO arrives late (0.98-1.35M) and stays. Early-but-unstable vs late-but-monotone is a real difference the single-number comparison hides.
