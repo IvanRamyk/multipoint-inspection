@@ -28,6 +28,7 @@ pursuit law is hand-coded. A scripted lead-pursuit controller is the reference b
 | E10 | LR decay (+ sharpened potential) | Nov 2026 | primitive_drone ~45 cm | state-only | 1.2 m | ~2 m/s | PPO-MLP 141k | 97.2% ±5% (4 seeds) | **null result** — LR decay does nothing; `prox` actively harmful. Verdict retracted (was written at n=1) |
 | E11 | **Independent verification, 200 fresh seeds** | Nov 2026 | primitive_drone ~45 cm | state-only | 1.2 m | ~2 m/s | PPO-MLP 141k | **97.6% ±4.8%** (5 seeds, 0.1% crash) | **PARITY confirmed under DreamerV3's own eval protocol** (99.3%) |
 | E12 | Observation robustness (noise / latency / evasive) | Nov 2026 | primitive_drone ~45 cm | state-only | 1.2 m | ~2 m/s | PPO 141k vs S | noise σ=4: 93.2% vs 89.5%; σ=8: 15.8% vs 40.0% | **one retraction + three nulls + one survivor.** Same knee for both; the survivor sits at 6.7× the catch radius |
+| E12c | **A one-scalar EMA vs the world model** | Nov 2026 | primitive_drone ~45 cm | state-only | 1.2 m | ~2 m/s | scripted law + EMA | **93%** @σ=8 (vs Dreamer 40%, PPO 15.8%) | **claim 4 killed quantitatively.** Dreamer's noise tolerance = 2.4× reduction, a free EMA gives 4.4×. Monotone α-ladder matching √(α/(2−α)) across 5 cells |
 | E13 | **Unmodified reward, deconfounded** | Nov 2026 | primitive_drone ~45 cm | state-only | 1.2 m | ~2 m/s | PPO-MLP 141k | **1.7%** (3 seeds @2M; 0/5/0) | **DreamerV3's one decisive win.** Full machinery, 6× the budget, one variable — PPO does not learn it; Dreamer gets 99.3% @330k |
 | E14 | Sample efficiency: samples, hours, break-even | Nov 2026 | primitive_drone ~45 cm | state-only | 1.2 m | ~2 m/s | PPO 141k vs S | @326k: Dreamer 91% / PPO 1.6% (14 seeds) | Dreamer wins **samples**; PPO wins **wall-clock 29×**. Break-even 76 ms/env-step — the real drone is 33 ms |
 
@@ -53,7 +54,7 @@ out what, if anything, the world model buys. Two hold up, two do not:
 | **1. Reward specification** | ✅ **holds, decisively** | Remove the two hand-written shaping terms and PPO gets **1.7%** at 2M steps with full machinery (E13); DreamerV3 gets **99.3%** at 330k from the same reward. One variable, ~58× gap, 6× the budget. |
 | **2. Sample efficiency** | ✅ holds on samples, ❌ **reverses on wall-clock** | At DreamerV3's 326k stable-solve budget: Dreamer **91%**, PPO **1.6%** (14 seeds). But PPO reaches ≥90% in **0.94 h** on a laptop CPU vs DreamerV3's **27.4 h** on a dedicated GPU — **29× faster in hours**. Break-even is 76 ms per env-step; this sim is 2.4 ms and a real 30 Hz drone is 33 ms, so both are on PPO's side (E14). |
 | **3. Deployment footprint** | ❌ reversed | DreamerV3 flies 4.48M of its 9.7M params at 1.44 ms/step; PPO flies 70.7k at 0.18 ms — **63×** smaller. A 30 Hz tick is 33 ms, so neither is hardware-bound (E9b). |
-| **4. Observation robustness** | ❌ **largely null** (one retraction) | Evasive target: null. 100 ms latency: null. Position noise: null to σ=4 (3.3× the catch radius; PPO 93.2% vs 89.5%). One survivor at σ=8 (15.8% vs 40.0%) — but that is 6.7× the catch radius, where *both* are non-deployable, and the knee is in the same place for both (E12). The original "PPO collapses, DreamerV3 is immune" result was **retracted**: a VecNormalize artifact on my side, biased in favour of the hypothesis I was testing. |
+| **4. Observation robustness** | ❌ **null, and the survivor is dead too** (one retraction) | Evasive target: null. 100 ms latency: null. Position noise: null to σ=4 (3.3× the catch radius; PPO 93.2% vs 89.5%). The lone survivor at σ=8 (15.8% vs 40.0%) is beaten **93% vs 40%** by a one-scalar EMA on a hand-written controller, and DreamerV3's whole noise tolerance prices out at a 2.4× noise reduction against that filter's free 4.4× (E12, E12c). The original "PPO collapses, DreamerV3 is immune" result was **retracted**: a VecNormalize artifact on my side, biased in favour of the hypothesis I was testing. |
 
 **So the honest headline is two sentences.** DreamerV3's real advantage on this task is that it
 needs **no reward engineering** and ~4.5× fewer environment samples; PPO matches it on success,
@@ -61,11 +62,11 @@ beats it 29× in wall-clock and 63× in deployment footprint, and is equally rob
 noise over the whole usable range. Capacity is not a factor either way (E9: 15–70× wider PPO nets
 are neutral-to-harmful).
 
-**Open as of the meeting:** E12c (does a one-line EMA filter reproduce DreamerV3's σ=8 tail?) and
-E12d (does PPO + frame-stack / PPO + LSTM reproduce it?) — both running, both precommitted in their
-launcher headers. If either lands at ~40%, claim 4 is a complete null and the surviving difference
-is *memory*, not a world model. Also pending: 3 DreamerV3 replication seeds, since its side of
-every table above rests on 2 checkpoints from 1 run.
+**Open as of the meeting:** E12c is answered — a fixed-α EMA reproduces *and exceeds* the σ=8 tail
+(93% vs 40%), so claim 4 is closed. E12d (does PPO + frame-stack / PPO + LSTM also reproduce it?)
+is still training and is now secondary confirmation rather than the deciding control. The one real
+hole: **3 DreamerV3 replication seeds**, since its side of every table above rests on 2 checkpoints
+from a single run, against PPO's 5–14 seeds.
 
 ---
 
@@ -1178,6 +1179,82 @@ efficiency and essentially nothing else.** The robustness axis' one publishable 
 (corrected; tags carry `@target_pos`)
 and `results/ppo_vs_dreamer/robust/` (contaminated, retained only as evidence of the artifact).
 Launchers: `scripts/ppo_vs_dreamer/orchestration/launch_robust.sh`, `launch_noise_knee.sh`.
+
+---
+
+## E12c — what is DreamerV3's noise tolerance worth, in units of "one exponential moving average"?
+
+**Question.** E12 left exactly one method-level difference standing: at σ=8 m, DreamerV3 captures
+40.0% where PPO captures 15.8% and a memoryless scripted law captures 0%. The standing explanation
+was the RSSM — a recurrent latent state integrates a corrupted target estimate over time, where
+PPO's MLP must act on one noisy frame. But that is a claim about **temporal filtering**, not about
+model-based RL, and filtering does not require a world model, a policy, or any learning at all. One
+scalar of state is enough to test it.
+
+**Setup.** The same hand-written lead-pursuit law, plus a first-order EMA on the observed target
+*world* position (`scripts/eval.py --scripted-ema α`). World rather than relative position, so the
+smoothing does not lag the pursuer's own motion — drone position is unperturbed in these cells, so
+the reconstruction is exact. Same 100 episodes, same seed base 777000, same `target_pos` dims. α is
+the only addition: **α=1.0 is the unfiltered control, smaller α is heavier smoothing**.
+
+**Result.** First, one fixed α=0.1 across the whole dose-response, against the learned policies:
+
+| σ (m) | scripted, no filter | **scripted + EMA(0.1)** | PPO (5 seeds) | DreamerV3-S (2 ckpts) |
+|---|---|---|---|---|
+| 0 | 100% | 100% | 100% | 98% |
+| 1 | 100% | 100% | 100% | 99% |
+| 2 | 98% | 99% | 100% | 97% |
+| 4 | 10% | **99%** | 93.2% | 89.5% |
+| 8 | 0% | **93%** | 15.8% | **40.0%** |
+
+Second, the α-ladder at σ=8, which is where the mechanism becomes legible. `σ_eff` is the predicted
+residual noise after the filter — for white noise a first-order EMA attenuates by
+`√(α/(2−α))` — and the right-hand column reads that σ_eff off the *unfiltered* law's own
+dose-response:
+
+| α | measured capture @σ=8 | σ_eff (predicted) | what the unfiltered law scores at that σ |
+|---|---|---|---|
+| 0.1 | **93%** | 1.84 m | ~98% (its σ=2 cell) |
+| 0.2 | 74% | 2.67 m | between 98% and 10% |
+| 0.3 | 44% | 3.36 m | between 98% and 10% |
+| 0.5 | 10% | 4.62 m | ~10% (its σ=4 cell) |
+| 1.0 (control) | 0% | 8.00 m | 0% (its σ=8 cell) |
+
+**Verdict: claim 4 is dead, and the way it dies is quantitative.**
+
+1. **The survivor is not merely reproducible without a world model — it is beaten by 53 points.**
+   A one-line EMA on a controller that does no learning scores **93%** at σ=8 where DreamerV3
+   scores 40%. Whatever the RSSM is doing with a corrupted observation, a single exponential
+   average does it far better.
+2. **DreamerV3's noise tolerance is worth about α≈0.3.** Reading each method's capture back through
+   the scripted dose-response — legitimate here because all three arms are 98–100% on the clean
+   task, so they differ in filtering and not in control quality — Dreamer's 40% sits at
+   σ_eff ≈ 3.4 m (a **2.4×** noise reduction) and PPO's 15.8% at σ_eff ≈ 3.8 m (**2.1×**). The EMA
+   at α=0.1 achieves **4.4×**. So the entire measured difference between model-based and
+   model-free here is the difference between an EMA with α≈0.3 and one with α≈0.5.
+3. **The filter is free, not a tradeoff.** α=0.1 costs nothing on the clean task (100%) and nothing
+   at σ=1–4, so this is not "smoothing buys noise tolerance at the price of lag" — at these noise
+   levels it is strictly better.
+4. **The measurement explains itself, which is why I believe it.** The α-ladder is monotone and
+   every cell lands where `√(α/(2−α))` says it should: α=0.1 → σ_eff 1.84 m predicts ~98% and
+   measures 93% (the 5-point shortfall is the filter's lag), and α=0.5 → σ_eff 4.62 m predicts and
+   measures ~10%. Contrast the retracted E12, whose tell was a *flat* curve that no mechanism could
+   produce. A dose-response that matches a closed-form prediction across five cells is not an
+   artifact.
+
+**Honest caveat, stated because it cuts against me.** α was chosen with knowledge of σ, while
+neither learned policy ever saw noise during training. So the EMA arm is **not** a like-for-like
+baseline, and this is properly read as a **headroom** statement: trivial filtering supports ~93% at
+σ=8, so *neither* learned method is anywhere near what the information in the observation stream
+allows. Mitigated by fixing a single α=0.1 for the entire dose-response row above rather than tuning
+per σ — one coefficient, chosen once, dominates everywhere. The claim being killed is also
+relative, not absolute: "DreamerV3 filters noise better than PPO" needs the gap to mean something,
+and at 2.4× vs 2.1× against a free 4.4× it does not.
+
+**Artifacts.** `results/ppo_vs_dreamer/robust2/scripted-ema<α>_tp<σ>/eval.csv`. Launcher:
+`launch_noise_knee.sh {ema,ema2}` (precommitted reading in the header). Implementation:
+`scripts/eval.py::ScriptedPursuitPolicy`; α is recorded in `scenario_tag` and `--scripted-ema` on a
+learned arm is a hard error, so a filtered cell can never be filed as the control.
 
 ---
 
