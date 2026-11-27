@@ -138,13 +138,38 @@ case "${1:-}" in
   # Judge on each arm's drop against its OWN sigma=0 cell, never on absolutes:
   # neither arm matches PPO-MLP's 97.6% clean, so absolute rows would compare
   # noise tolerance and control quality at the same time.
+  # SECOND WAVE, added after the first three sigmas landed and inverted the
+  # expected answer. Measured retention at sigma=8, each arm against its OWN
+  # clean cell (the comparison the header insists on):
+  #   PPO-MLP     15.8 / 97.6 =  16%
+  #   DreamerV3   40.0 / 99.3 =  40%
+  #   scripted+EMA  93 /  100 =  93%
+  #   PPO+fs4     48.0 / 34.5 = 139%   <- does not degrade at all
+  #   PPO+LSTM    93.5 / 88.0 = 106%   <- does not degrade at all
+  # i.e. the third precommitted branch: cheap memory BEATS the world model, so
+  # claim 4 loses its method-level reading. Before that goes in a report it
+  # needs the tail, because "retention > 100%" is the kind of number that is
+  # usually a harness bug. It is not one here: lstm's clean misses are 11%
+  # TIMEOUTS at min_distance 1.44 m against a 1.2 m catch radius -- it orbits
+  # just outside the radius, 0% crashes, 0% out-of-bounds. That residual
+  # failure is control precision, not perception, so noise cannot make it
+  # worse and the dither occasionally collapses the orbit inward. The tail is
+  # what distinguishes "genuinely flat" from "flat over the three points I
+  # happened to sample": sigma=10 is decisive, because EMA is already down to
+  # 79% there and DreamerV3 to 16.5%.
+  # PRECOMMITTED: lstm >=80% at sigma=10 -> cheap recurrence dominates both the
+  # world model AND the hand-written filter; claim 4 becomes a result ABOUT
+  # MEMORY. lstm collapses by sigma=10 -> its invariance was an artifact of the
+  # sampled range and Dreamer's gentler slope stands.
+  # Order runs sigma=10 FIRST so the decisive cell lands before the fill-ins.
   noise)
-    POOL=3
+    POOL="${3:-3}"
+    SIGMAS="${2:-0.0 4.0 8.0}"
     for arm in fs4 lstm; do
       for s in 1 2; do
         ck="$R/$arm/ppo/$s/checkpoints/best.zip"
         [ -f "$ck" ] || { echo "MISSING $arm/$s -- no best.zip"; continue; }
-        for sigma in 0.0 4.0 8.0; do
+        for sigma in $SIGMAS; do
           out="results/ppo_vs_dreamer/robust2/${arm}-s${s}_tp${sigma}"
           [ -f "$out/eval.csv" ] && { echo "SKIP ${arm}-s${s}@$sigma"; continue; }
           while [ "$(jobs -rp | wc -l)" -ge "$POOL" ]; do sleep 5; done
@@ -160,5 +185,5 @@ case "${1:-}" in
     wait
     echo "=== E12d noise cells done ==="
     ;;
-  *) echo "usage: $0 {fs4|lstm} <seed> [seed...] | status | noise"; exit 2 ;;
+  *) echo "usage: $0 {fs4|lstm} <seed> [seed...] | status | noise [\"sigmas\"] [pool]"; exit 2 ;;
 esac

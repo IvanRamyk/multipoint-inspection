@@ -83,6 +83,17 @@ FIG2_DOSE = [
     ("scripted pursuit + EMA(α=0.1)", ["scripted-ema0.1"], "#111111", "s", "-"),
     ("PPO (5 verified seeds)", ["ppo", "ppo-s4", "ppo-lrd-s2", "ppo-lrd-s4", "ppo-match-s2"], "#2ca02c", "^", "-"),
     ("DreamerV3-S (2 checkpoints)", ["drm", "drm-316k"], "#1f77b4", "D", "-"),
+    # E12d's memory controls. They belong on this axis and not in a figure of
+    # their own: the whole point is that they sit ABOVE DreamerV3, which is
+    # only legible against the same four reference curves. PPO+LSTM is
+    # Dreamer's memory without Dreamer's world model, so if it tracks or beats
+    # the blue line then claim 4 is a result about recurrence, not about
+    # model-based RL. Dashed because their σ=0 capture (88% / 35%) is well
+    # below the other arms' 98-100%, so their ABSOLUTE height is not
+    # comparable; the fair read is each arm's RETENTION against its own clean
+    # cell, which panel A's footnote prints (see `_retention` below).
+    ("PPO + LSTM (2 seeds)", ["lstm-s1", "lstm-s2"], "#ff7f0e", "v", "--"),
+    ("PPO + frame-stack 4 (2 seeds)", ["fs4-s1", "fs4-s2"], "#9467bd", "P", "--"),
 ]
 
 SIGMAS = [0.0, 1.0, 2.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0]
@@ -293,6 +304,26 @@ def _sigma_at(ys: list[float], level: float = 0.5) -> float:
     return float("nan")
 
 
+def _retention(ys: list[float], sigma: float = 8.0) -> float:
+    """An arm's capture at `sigma` as a fraction of its OWN clean capture.
+
+    The only fair cross-arm comparison once E12d's memory arms are on the
+    axis. PPO+LSTM captures 88% clean and PPO+frame-stack 35%, against
+    97-100% for every other arm, so their absolute height at σ=8 understates
+    their noise tolerance while their *ratio* states it exactly. It is also
+    the comparison launch_memory.sh precommitted to ("judge on each arm's drop
+    against its OWN σ=0 cell, never on absolutes").
+
+    Values above 100% are not a bug: an arm whose residual clean failures are
+    near-miss orbits just outside the catch radius can be helped by dither.
+    """
+    clean = ys[SIGMAS.index(0.0)]
+    at = ys[SIGMAS.index(sigma)] if sigma in SIGMAS else float("nan")
+    if not np.isfinite(clean) or not np.isfinite(at) or clean <= 0:
+        return float("nan")
+    return at / clean
+
+
 def figure2(out_dir: Path) -> None:
     fig, (axa, axb, axc) = plt.subplots(1, 3, figsize=(17.0, 4.6))
 
@@ -345,7 +376,11 @@ def figure2(out_dir: Path) -> None:
     # Lower-left is the only region no arm passes through: the unfiltered law
     # is still at 10% when σ reaches 4, so a legend bounded by x<4 is clear.
     axa.legend(loc="lower left", fontsize=7.0, framealpha=0.95)
-    axa.set_title("A. A 1-scalar filter beats both learned policies", fontsize=10.5)
+    # The old title ("a 1-scalar filter beats both learned policies") was true
+    # of the four arms this panel had before E12d. PPO+LSTM now beats the
+    # filter at σ=10 (84.5% vs 79%), so the claim the panel actually supports
+    # is about what KIND of policy tolerates noise, not about which one wins.
+    axa.set_title("A. Noise tolerance tracks memory, not model-based RL", fontsize=10.5)
 
     # ---- Panel B: the α-ladder against the EMA attenuation law ------------
     unfiltered = dose.get("scripted pursuit (no filter)", {})
@@ -410,7 +445,12 @@ def figure2(out_dir: Path) -> None:
     axc.set_xticks([s for s in SIGMAS if s != 7.0])
     axc.grid(alpha=0.25, lw=0.5)
     axc.legend(loc="upper left", fontsize=7.0, framealpha=0.95)
-    axc.set_title("C. DreamerV3 absorbs the noise; PPO passes it to the motors", fontsize=10.5)
+    # Also demoted by E12d. DreamerV3's effort really is flat across the sweep
+    # and PPO-MLP's really does inflate ×17 — but flatness turned out not to
+    # be what buys capture: PPO+LSTM's effort inflates ×11 (0.06 → 0.70) and
+    # it is the most noise-tolerant learned arm. What separates the arms is
+    # the ABSOLUTE level of effort under noise, not its slope.
+    axc.set_title("C. What survives noise is low control effort, not flat effort", fontsize=10.5)
 
     def _span(label: str) -> str:
         """×N growth of an arm's control effort over the measured σ range."""
@@ -441,14 +481,21 @@ def figure2(out_dir: Path) -> None:
     s50_txt = "  ".join(
         f"{lab.split(' (')[0]} {s50[lab]:.1f} m" for lab, *_ in FIG2_DOSE if np.isfinite(s50.get(lab, float("nan")))
     )
+    ret_txt = "  ".join(
+        f"{lab.split(' (')[0]} {100 * r:.0f}%"
+        for lab, *_ in FIG2_DOSE
+        if np.isfinite(r := _retention([dose[lab][s] for s in SIGMAS]))
+    )
     fig.text(
         0.01,
         0.015,
         "Panel A: shaded band = min..max across an arm's runs (5 PPO seeds, 2 DreamerV3 checkpoints); tick on the 50% line = σ₅₀, the noise level at which\n"
         f"that arm first falls below half. σ₅₀:  {s50_txt}.  Read the HORIZONTAL shift, not the vertical gap: the curve is steep between σ=4 and σ=8, so a\n"
-        "small shift there shows up as a large capture-rate ratio. σ=0 cells for the learned arms come from E12's clean baseline (different seed set; all σ>0 share seed base 777000).\n"
+        "small shift there shows up as a large capture-rate ratio. σ=0 cells for the two unshaded learned arms come from E12's clean baseline (different seed set; all σ>0 share seed base 777000).\n"
+        f"Retention at σ=8, each arm against its OWN clean cell — the fair cross-arm read, since the memory arms start lower:  {ret_txt}.\n"
         "Panel B: α is the EMA coefficient, α=1 is no filtering. Predicted bars read the unfiltered law's own dose-response at σ_eff — no fitted parameter.\n"
-        "Panel C: at σ≥4 every PPO seed sits above every DreamerV3 checkpoint, and DreamerV3's effort is flat across the whole sweep — seed-replicated, not a single-run artefact.\n"
+        "Panel C: at σ≥4 every PPO-MLP seed sits above every DreamerV3 checkpoint and DreamerV3's effort is flat across the sweep — but flatness is NOT what buys capture: PPO+LSTM's\n"
+        "effort inflates ×11 and it is the most noise-tolerant learned arm. Effort is a signature of filtering, not a predictor of it (the scripted law sits at 0.83 and captures 0%).\n"
         "Caveat on record: α was chosen knowing σ, and neither learned policy was trained under noise, so this prices headroom, not a deployed system.",
         fontsize=6.4,
         va="bottom",

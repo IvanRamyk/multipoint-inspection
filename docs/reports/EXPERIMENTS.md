@@ -1265,7 +1265,94 @@ learned arm is a hard error, so a filtered cell can never be filed as the contro
 
 ---
 
+## E12d — the memory control: DreamerV3's last advantage is recurrence, and PPO can buy it for 10 lines
+
+**Question.** After E12f, exactly one method-level difference was left standing: under heavy
+observation noise DreamerV3 degrades more gently than PPO. The standing explanation was the RSSM —
+a recurrent latent state integrating a corrupted target estimate over time, where PPO's MLP sees
+one noisy frame. That explanation is plausible and, until this experiment, **untested**; this
+campaign has already published one plausible-and-untested mechanism that turned out to be a harness
+artifact (the E12 retraction). The discriminating fact is cheap: *a recurrent state is not
+exclusive to model-based RL.*
+
+**Setup.** Two PPO arms, byte-identical to `launch_purev3.sh` (1.5M steps, 4 envs, same n-steps,
+batch, reward terms and config for train and eval) with **only the memory flag added**, so any
+difference is attributable to memory and not to a re-tuned recipe:
+
+- **`fs4`** — `VecFrameStack(4)`: temporal context, no recurrence, no learned dynamics, no latent.
+- **`lstm`** — `RecurrentPPO` (sb3-contrib, `MultiInputLstmPolicy`, 256 hidden): a learned recurrent
+  state trained by policy gradient. **DreamerV3's memory without DreamerV3's world model.**
+
+2 seeds each. Evaluated on exactly the cells every other arm used: `best.zip`, 100 episodes,
+seed base 777000, Gaussian noise on `target_pos` only.
+
+**Parity guard, checked before any noise cell was read** (the precommitment: if the independent
+eval and the in-loop eval disagree on the *clean* task, `eval_common.py`'s replay of SB3's
+frame-stack layout / LSTM state handshake is wrong and every noise cell is void). Independent σ=0
+vs the in-loop value of the same `best.zip`: `lstm` 89 / 87 vs 92 / 89; `fs4` 23 / 46 vs 32 / 42.
+Agreement within the n=100 noise floor. **Cells are valid.**
+
+**Result — capture rate (%), and retention against each arm's OWN clean cell.** (Absolutes alone
+would compare noise tolerance and control quality at once: the memory arms are *worse* policies,
+88% and 35% clean against 97.6–100% for everything else.)
+
+| arm | clean | σ=4 | σ=8 | σ=10 | ret @8 | **ret @10** |
+|---|---|---|---|---|---|---|
+| scripted pursuit | 100 | 10 | 0 | 0 | 0% | 0% |
+| PPO-MLP, 5 seeds | 97.6 | 93.2 | 15.8 | 4.0 | 16% | **4%** |
+| DreamerV3-S, 2 ckpts | 99.3 | 89.5 | 40.0 | 16.5 | 40% | **17%** |
+| scripted + EMA(α=0.1) | 100 | 99 | 93 | 79.0 | 93% | **79%** |
+| PPO + frame-stack 4 | 34.5 | 48 | 48 | 57.5 | 139% | **167%** |
+| **PPO + LSTM** | 88 | 97.5 | 93.5 | **84.5** | 106% | **96%** |
+
+**Verdict: the third precommitted branch, the one I thought least likely — cheap memory BEATS the
+world model.** A recurrent PPO on the same budget retains 96% of its clean capture at σ=10 where
+DreamerV3 retains 17% and a memoryless PPO retains 4%. It also beats the hand-written EMA filter
+(84.5% vs 79%). **Claim 4 loses its method-level reading**: the honest sentence is no longer "a
+world model degrades more gracefully", it is *"any policy with a temporal state degrades more
+gracefully, and the world model is the most expensive way to buy one."*
+
+**Two things that look like bugs and are not.**
+
+1. **Retention above 100%** — noise *improving* capture. The mechanism is in the failure
+   breakdown: `lstm`'s clean misses are **11% timeouts at min_distance 1.44 m against a 1.2 m catch
+   radius**, with 0% crashes and 0% out-of-bounds. It orbits just outside the radius. That residual
+   failure is *control precision*, not perception, so observation noise cannot make it worse, and
+   the dither occasionally collapses the orbit inward. Same signature on `fs4`.
+2. **The memory arms' low clean score is not a handicap applied to them** — it is the same 1.5M-step
+   budget, and both arms were still improving (in-loop `lstm` peaked at 92%/89% and oscillated).
+   They are undertrained, which makes the result *conservative*: the arm that wins is the weaker
+   policy.
+
+**This also demotes E12e, which must be read as a correction.** DreamerV3's control effort really
+is invariant to σ (0.88 → 0.92 across a 10× sweep) and PPO-MLP's really does inflate ×17 — both
+replicate across seeds. But **flatness is not what buys capture**: `lstm`'s effort inflates **×11**
+(0.06 → 0.70) and it is the most noise-tolerant learned arm. Ordering the arms by *absolute* effort
+at σ=10 gets closer (EMA 0.20 → 79%, `fs4` 0.50 → 58%, `lstm` 0.70 → 85%, Dreamer 1.02 → 17%,
+PPO-MLP 1.73 → 4%) but is not a law either — the scripted arm sits at 0.83 and captures 0%, because
+it never arrives. So `mean_action_change` is a **signature** of internal filtering, not a predictor
+of performance. E12e's measurement stands; its interpretation as *the* mechanism does not.
+
+**Caveats on the record.** n=2 per memory arm and the `lstm` seeds spread widely at σ=10 (73 and
+96) — though the *worse* seed is still 4.4× DreamerV3. Neither learned arm was trained under noise,
+so this prices headroom, not a deployed system. And `fs4` vs `lstm` does not separate cleanly here
+(both are invariant), so this experiment shows *temporal context* matters, not that *recurrence
+specifically* does.
+
+**Artifacts.** Training `results/ppo_vs_dreamer/mem/{fs4,lstm}/ppo/{1,2}/`; eval cells
+`results/ppo_vs_dreamer/robust2/{fs4,lstm}-s{1,2}_tp{σ}/eval.csv`. Launcher
+`scripts/ppo_vs_dreamer/orchestration/launch_memory.sh {fs4|lstm|noise}`. Figure: the orange and
+purple curves in `scripts/analysis/meeting_figures.py::figure2` panel A.
+
+---
+
 ## E12e — where does the noise go? (control-effort invariance: the one place the latent state is visibly working)
+
+> **Partially superseded, 27 Nov — see E12d.** The invariance measured below is real and
+> seed-replicated, but it is *not* the mechanism of noise tolerance: PPO+LSTM's control effort
+> inflates ×11 and it is the most noise-tolerant learned arm in the campaign. Read §Reading point 1
+> as "DreamerV3 has this property", not as "this property is why DreamerV3 wins".
+
 
 **Question.** E12 found one real difference and could not name its mechanism: at σ=8 DreamerV3
 captures 40.0% vs PPO's 15.8%. E12 explicitly rejected "action smoothing" on the grounds that at
