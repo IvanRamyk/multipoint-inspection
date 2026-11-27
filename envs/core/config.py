@@ -70,6 +70,11 @@ class EnvConfig:
     # Depth camera
     image_width: int = 64
     image_height: int = 64
+    # Aim the depth camera from the pursuer toward the target's world position
+    # instead of along the (yaw-pinned) body-forward axis. Only meaningful with
+    # observe_depth. This is what makes the camera see pillars in the flight
+    # path: with yaw pinned near 0, body-forward stares at world +x forever.
+    camera_aim_target: bool = False
 
     # Simulator backend: "pyflyt" (PyBullet, default) or "airsim" (Cosys-AirSim,
     # requires Linux/Windows + Unreal Engine 5; not available on macOS).

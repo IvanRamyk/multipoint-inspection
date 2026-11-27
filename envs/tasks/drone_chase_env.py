@@ -274,7 +274,13 @@ class DroneChaseEnv(gymnasium.Env):
         ).astype(np.float32)
         obs = {"state": state_vec}
         if self.config.observe_depth:
-            obs["depth"] = np.clip(self.backend.get_depth_image(), 0.0, 100.0)
+            # Aim at the TRUE target position (not the noised one) so the
+            # camera geometry is honest; the noise only perturbs the state
+            # channel. With camera_aim_target off this is the old behaviour.
+            aim = target.position if self.config.camera_aim_target else None
+            obs["depth"] = np.clip(
+                self.backend.get_depth_image(aim_point=aim), 0.0, 100.0
+            )
         return obs
 
     def _build_info(self) -> dict[str, Any]:

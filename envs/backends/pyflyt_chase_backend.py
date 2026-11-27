@@ -80,12 +80,17 @@ class PyFlytChaseBackend(PyFlytBackend):
         for _ in range(10):
             self._aviary.step()
 
-        # Obstacles.
+        # Obstacles. Honour an optional per-obstacle "half_extents" (tall
+        # pillars from the corridor layout); fall back to a cube otherwise,
+        # so the uniform layout is unchanged.
         self._obstacle_ids = []
         for obs in obstacles:
+            half = obs.get("half_extents")
+            if half is None:
+                half = [obs["size"] / 2.0] * 3
             oid = self._spawn_box(
                 position=obs["position"],
-                half_extents=[obs["size"] / 2.0] * 3,
+                half_extents=list(half),
                 color=[0.5, 0.5, 0.5, 1.0],
             )
             self._obstacle_ids.append(oid)

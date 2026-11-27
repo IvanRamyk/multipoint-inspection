@@ -43,11 +43,21 @@ class Policy(Protocol):
     def act(self, obs: dict[str, np.ndarray]) -> np.ndarray: ...
 
 
-def build_chase_env(config_path: str) -> DroneChaseEnv:
+def build_chase_env(config_path: str):
     """The one raw env both algorithms train/evaluate on. No wrappers, no
-    simplifications — same config, same reward, same spaces as DreamerV3."""
+    simplifications — same config, same reward, same spaces as DreamerV3.
+
+    The uint8-depth adapter is a no-op on the state-only configs (there is no
+    depth key), so the whole PPO-vs-DreamerV3 campaign is unaffected. On a
+    vision config it converts the float depth image to the SAME uint8 image
+    DreamerV3 trains on, so SB3's CombinedExtractor recognises it as an image
+    (CNN) instead of flattening 4096 floats through an MLP."""
     cfg = EnvConfig.from_yaml(config_path)
-    return DroneChaseEnv(config=cfg)
+    env = DroneChaseEnv(config=cfg)
+    if cfg.observe_depth:
+        from envs.sheeprl_wrapper import SheepRLCompatWrapper
+        env = SheepRLCompatWrapper(env)
+    return env
 
 
 class PPOPolicy:

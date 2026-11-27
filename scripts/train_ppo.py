@@ -598,7 +598,17 @@ def main() -> None:
     vecnorm = None
     if args.vecnormalize:
         from stable_baselines3.common.vec_env import VecNormalize
-        vec_env = VecNormalize(vec_env, norm_obs=True, norm_reward=True, clip_obs=10.0)
+        # With a depth image in the obs, normalise ONLY the state vector:
+        # running-mean/std on a uint8 image would turn it into unbounded floats
+        # and the CNN expects a uint8 image. On state-only configs there is no
+        # "depth" key and this is identical to normalising everything.
+        import gymnasium as gym
+        norm_keys = None
+        if isinstance(vec_env.observation_space, gym.spaces.Dict) \
+                and "depth" in vec_env.observation_space.spaces:
+            norm_keys = ["state"]
+        vec_env = VecNormalize(vec_env, norm_obs=True, norm_reward=True, clip_obs=10.0,
+                               norm_obs_keys=norm_keys)
         vecnorm = vec_env
 
     # VecFrameStack goes OUTSIDE VecNormalize, so the running statistics are

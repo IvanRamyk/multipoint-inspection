@@ -1,0 +1,9 @@
+blind scripted pursuit, 20 episodes per density
+
+ pillars   capture   crash  timeout    steps
+       0       95%      0%       5%      807
+      14       70%     30%       0%      620
+      25       45%     55%       0%      481
+      40       45%     55%       0%      593
+
+-> suggested density: 14 pillars (capture 70%, crash 30%)
