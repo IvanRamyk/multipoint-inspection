@@ -24,7 +24,8 @@ pursuit law is hand-coded. A scripted lead-pursuit controller is the reference b
 | E6 | **PPO vs DreamerV3** | Oct 2026 | primitive_drone ~45 cm | state-only | 1.2 m | ~2 m/s | S vs PPO-MLP | Dreamer 99% / PPO 3–10% (3 seeds, 2M steps) | six explanations for the gap tested and all refuted |
 | E7 | PPO with its own tuning | Nov 2026 | primitive_drone ~45 cm | state-only | 1.2 m | ~2 m/s | PPO-MLP | 26.3% ±11.5% (3 seeds) | **superseded by E8** — ceiling was my own `action_repeat=4`, not PPO |
 | E8 | **PPO at full 30 Hz, no curriculum — parity** | Nov 2026 | primitive_drone ~45 cm | state-only | 1.2 m | ~2 m/s | PPO-MLP 141k | **97.8% ±2%** (4 seeds @1.5M; 99/95/97/100, 0.3% crash) | **statistical tie with DreamerV3.** Three blockers, all mine. E6/E7 ceilings **retracted** |
-| E9 | Parameter-matched PPO vs Dreamer-S | Nov 2026 | primitive_drone ~45 cm | state-only | 1.2 m | ~2 m/s | PPO 2.1M & 9.8M params | 78.5% ±2% (2.1M) / 70% (9.8M) | capacity **neutral-to-harmful**; the 141k net wins |
+| E9 | Parameter-matched PPO vs Dreamer-S | Nov 2026 | primitive_drone ~45 cm | state-only | 1.2 m | ~2 m/s | PPO 2.1M & 9.8M params | 78.5% ±2% (2.1M) / 70% (9.8M) | **superseded by E9c** — these arms carried the spawn curriculum and a constant LR, so width was confounded |
+| E9c | **The capacity sweep, deconfounded** (`net_arch` the only variable) | Nov 27 | primitive_drone ~45 cm | state-only | 1.2 m | ~2 m/s | PPO 141k / 2.1M / 9.8M | **97.2% ±5% / 96.5% ±4% / 96.0% ±3%**, 0% crash throughout | **capacity is neutral, properly measured.** 70× params → 1.2 points, inside each arm's seed spread. E9's "harmful" reading was the spawn curriculum + constant LR, not width |
 | E10 | LR decay (+ sharpened potential) | Nov 2026 | primitive_drone ~45 cm | state-only | 1.2 m | ~2 m/s | PPO-MLP 141k | 97.2% ±5% (4 seeds) | **null result** — LR decay does nothing; `prox` actively harmful. Verdict retracted (was written at n=1) |
 | E11 | **Independent verification, 200 fresh seeds** | Nov 2026 | primitive_drone ~45 cm | state-only | 1.2 m | ~2 m/s | PPO-MLP 141k | **97.6% ±4.8%** (5 seeds, 0.1% crash) | **PARITY confirmed under DreamerV3's own eval protocol** (99.3%) |
 | E12 | Observation robustness (noise / latency / evasive) | Nov 2026 | primitive_drone ~45 cm | state-only | 1.2 m | ~2 m/s | PPO 141k vs S | noise σ=4: 93.2% vs 89.5%; σ=8: 15.8% vs 40.0% | **one retraction + three nulls + one survivor.** Same knee for both; the survivor sits at 6.7× the catch radius |
@@ -45,7 +46,7 @@ pursuit)* → 77% → 94% → 97% → **99.3%** (realistic redesign).
 `action_repeat=4`) → 88.7% (removing my own spawn curriculum) → 97.8% ±2% (letting every seed
 finish its budget, n=4) → **97.6% ±4.8% verified on 200 unseen seeds** (E11). Every step after the
 proximity potential was me undoing my own handicaps, and they were worth ~70 points between them.
-Nothing after that helped: E9 (15–70× wider networks) and E10 (LR decay) are both null.
+Nothing after that helped: E9/E9c (15–70× wider networks) and E10 (LR decay) are both null.
 
 ### Where the comparison actually stands (read this first)
 
@@ -65,8 +66,9 @@ out what, if anything, the world model buys. Two hold up, two do not:
 needs **no reward engineering** and ~4.5× fewer environment samples; PPO matches it on success,
 beats it 29× in wall-clock and 63× in deployment footprint, is equally robust to observation noise
 over the whole usable range, and *out*-survives it past that range once given the same memory the
-world model has (E12d). Capacity is not a factor either way (E9: 15–70× wider PPO nets are
-neutral-to-harmful; E16: parameter-matching does not recover the unmodified-reward result either).
+world model has (E12d). Capacity is not a factor either way (E9c, with `net_arch` as the only
+variable: 141k → **97.2%**, 2.1M → **96.5%**, 9.8M → **96.0%** — a 70× range inside every arm's own
+seed spread; E16: parameter-matching does not recover the unmodified-reward result either).
 
 **Claim 4 is now closed, and it closed three times over.** E12c showed a fixed-α EMA exceeds the
 σ=8 tail (93% vs 40%). E12f showed the σ=8 *ratio* overstates the effect — on the full σ=0…10
@@ -858,7 +860,8 @@ its own `num_params` into `run_info.json`, so the matching is auditable rather t
   degrading curve (best 83% at an earlier eval), against 2% crashes for `match_pol` and **0%** for
   the 70× smaller `purev3`. Consistent with over-parameterised PPO being harder to optimise at a
   fixed sample budget; n=1, so an observation rather than a claim, but it points the same way as
-  `net512`/`net1024`.
+  `net512`/`net1024`. **Retracted by E9c** — the same 9.8M network on the v3 recipe finishes at
+  96.0% with 0% crashes. What this arm measured was the spawn curriculum, not the width.
 - **E8's "capacity is refuted, in the wrong direction" claim is now properly supported.** It was
   originally measured at `action_repeat=4` and was therefore invalid (retracted above). Re-measured
   at `action_repeat=1`, the conclusion survives — but note it survives *as neutrality*, not as the
@@ -890,8 +893,42 @@ of which was invisible when this entry was written:
 
 **Status of the verdict: stands,** on the strength of caveat 1 alone. The open question is narrower
 than "is capacity confounded": it is whether width helps *on top of the `purev3` recipe*, since
-both match arms trained on the spawn curriculum E8 showed costs ~20 points. `match_pol_lrdecay`
-(`./launch_match.sh matchlr`) tests exactly that — 1024,1024 on the v3 config — and is running.
+both match arms trained on the spawn curriculum E8 showed costs ~20 points. That is what the
+deconfounded wave below measures.
+
+### E9c — the capacity sweep re-run on the recipe that works (closed, Nov 27)
+
+The arms above are not a capacity sweep: they vary width **and** the training task **and** the LR
+schedule at once. `./launch_match.sh matchlr|mattotlr` fixes both nuisances — train directly on
+`chase_pursuit_big_v3` (no spawn curriculum) with `--lr-schedule linear` — so that `--net-arch` is
+the *only* flag separating the three arms. Same seeds, same 1.5M budget, same eval harness.
+
+| arm | `net_arch` | PPO params | capture (FINAL, mean over seeds) | per-seed | crash | timeout |
+|---|---|---|---|---|---|---|
+| `purev3_lrdecay` | 256,256 | 140,807 | **97.2% ± 5%** (n=4) | 100 / 100 / 90 / 99 | 0% | 3% |
+| `match_pol_lrdecay` | 1024,1024 | 2,136,071 | **96.5% ± 4%** (n=2) | 94 / 99 | 0% | 3% |
+| `match_tot_lrdecay` | 2208,2208 | 9,834,439 | **96.0% ± 3%** (n=2) | 94 / 98 | 0% | 4% |
+
+**A 70× parameter range spans 1.2 points, inside every arm's own seed spread.** Capacity is neutral
+— and this time that is a measurement of capacity rather than of the task it was trained on.
+
+Two things change relative to E9 as written above, and both are corrections *to the mechanism, not
+to the verdict*:
+
+- **The 70% / 18%-crash reading of `match_tot` was the recipe, not the width.** The same network on
+  the correct recipe finishes at 96.0% with **0% crashes** across both seeds. So "over-parameterised
+  PPO is harder to optimise at a fixed sample budget" — offered above as an observation — does not
+  survive. What was actually being measured was the spawn curriculum's ~20-point cost plus the
+  constant-LR give-back, both of which hit the big nets hardest.
+- **E10's LR story was retracted at n=4 for `purev3`, and that retraction stands** (constant LR,
+  0% crash, 97.8%). It does not follow that LR decay is inert everywhere: these three arms all
+  carry it, so this table cannot separate "width is neutral" from "width is neutral *under linear
+  decay*". Nothing here requires that separation — the claim is about capacity at a fixed recipe —
+  but a width sweep at constant LR has not been run and is not claimed.
+
+The headline is unchanged and is now supported by the cleaner experiment: the 140,807-param network
+is still the best arm in the campaign, and handing PPO Dreamer's entire 9.8M-parameter trainable
+footprint buys it nothing. **The PPO-vs-DreamerV3 difference is not a model-size difference.**
 
 ### E9b — the better framing: match the *deployment* requirement, not the checkpoint
 
@@ -1888,7 +1925,7 @@ entries in this log — *the arms are not matched*. DreamerV3-S carries 9.7M par
 that scores 1.7% carries 141k. If sparse-reward learning is a capacity problem, E13 measures
 network size, not algorithm, and the campaign has nothing left.
 
-E9 already answered the matched-capacity question on the *shaped* reward (neutral-to-harmful), but
+E9/E9c already answered the matched-capacity question on the *shaped* reward (neutral), but
 that is a different regime: with dense shaping every arm already solves the task, so there is no
 headroom for capacity to show up in. The sparse regime is where a capacity argument would actually
 be plausible.

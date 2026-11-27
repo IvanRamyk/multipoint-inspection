@@ -166,7 +166,7 @@ the three, highest risk, needs the most GPU.
 | Dropped | Why |
 |---|---|
 | Observation-noise robustness as a **world-model claim** | Dropped outright, 27 Nov, by its own control. E12d gives PPO an LSTM on the identical budget and it reaches **84.5% at σ=10 vs DreamerV3's 16.5%** — so whatever noise tolerance exists belongs to *recurrence*, which PPO can have for one flag. What survives is worth keeping and is now a different result: (a) **noise tolerance tracks temporal state** across six arms spanning scripted, filtered, feedforward, frame-stacked, recurrent and model-based; (b) a **methods lesson** — one retraction (a VecNormalize artifact that favoured my own hypothesis), one mechanism published and then demoted by its own control (E12e). It can only become a *world-model* claim under §3.2, where the filterable channel no longer exists |
-| More capacity matching | Settled and null — 15–70× wider PPO nets are neutral-to-harmful (E9), and the 141k net wins |
+| More capacity matching | Settled and null — closed 27 Nov by E9c, which re-ran the sweep with `net_arch` as the only variable: 141k **97.2% ±5%**, 2.1M **96.5% ±4%**, 9.8M **96.0% ±3%**, 0% crash throughout. A 70× parameter range spans 1.2 points, inside every arm's own seed spread. E9's "neutral-to-harmful" reading was the spawn curriculum plus a constant LR, not width |
 | Further PPO tuning | At 97.6% ±4.8% vs 99.3% there is no headroom left to find; additional tuning cannot change any verdict |
 | Additional algorithms (SAC, TD3, …) | Breadth without a new claim. The question is "what does a world model buy", and one strong model-free baseline at parity answers it |
 | AirSim / photorealistic validation (phase 4) | Large engineering cost, no bearing on any of the four claims |
