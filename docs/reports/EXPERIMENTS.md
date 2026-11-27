@@ -1317,8 +1317,27 @@ would compare noise tolerance and control quality at once: the memory arms are *
 | PPO-MLP, 5 seeds | 97.6 | 93.2 | 15.8 | 4.0 | 16% | **4%** |
 | DreamerV3-S, 2 ckpts | 99.3 | 89.5 | 40.0 | 16.5 | 40% | **17%** |
 | scripted + EMA(α=0.1) | 100 | 99 | 93 | 79.0 | 93% | **79%** |
-| PPO + frame-stack 4 | 34.5 | 48 | 48 | 57.5 | 139% | **167%** |
+| PPO + frame-stack 4 | 34.5 | 39.5 | 48 | 57.5 | 139% | **167%** |
 | **PPO + LSTM** | 88 | 97.5 | 93.5 | **84.5** | 106% | **96%** |
+
+**The same thing on the full σ=0…10 grid** (both memory arms completed on every cell E12f used, so
+the six arms are now directly comparable at every σ; 100 episodes per cell, seed base 777000):
+
+| σ | 0 | 1 | 2 | 4 | 5 | 6 | 7 | 8 | 9 | 10 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| scripted | 100 | 100 | 98 | 10 | 2 | 2 | 1 | 0 | 0 | 0 |
+| PPO-MLP (5 seeds) | 97.6 | 100 | 100 | 93.2 | 73.2 | 47.0 | 25.6 | 15.8 | 7.2 | 4.0 |
+| DreamerV3-S (2 ckpts) | 99.3 | 99 | 97 | 89.5 | 74.0 | 63.0 | 52.5 | 40.0 | 27.0 | 16.5 |
+| scripted + EMA(α=0.1) | 100 | 100 | 99 | 99 | 98 | 98 | 93 | 93 | 81 | 79 |
+| PPO + frame-stack 4 (2) | 34.5 | 33 | 38 | 39.5 | 39.5 | 42.5 | 45.5 | 48.0 | 54.0 | 57.5 |
+| **PPO + LSTM (2 seeds)** | 88 | 89 | 96 | 97.5 | 97.5 | 97.5 | 94.5 | **93.5** | 84.0 | **84.5** |
+
+Read the rows as shapes rather than points. The two arms without temporal state (scripted, PPO-MLP)
+have a **knee** — a cliff between σ=2 and σ=6. DreamerV3 has the same shape displaced right by
+×1.2 (σ₅₀ 7.20 vs 5.89, E12f). The three arms *with* temporal state have **no knee at all** inside
+the swept range: EMA and LSTM are still above 79% at σ=10, and σ₅₀ is off-scale for all three. That
+is a qualitative difference in the curve, not a quantitative one along it, and it does not sort by
+model-based vs model-free — it sorts by whether the arm integrates observations over time.
 
 **Verdict: the third precommitted branch, the one I thought least likely — cheap memory BEATS the
 world model.** A recurrent PPO on the same budget retains 96% of its clean capture at σ=10 where
