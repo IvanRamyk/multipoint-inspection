@@ -174,12 +174,56 @@ _BLUE, _RED, _GREY = "#1f77b4", "#d62728", "#999999"
 
 
 def _bounds(*tracks: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Shared square view box holding every sample of every track.
+
+    Used by the static contact sheet, where showing each arm's whole flight on
+    one common scale is the point. The animations cannot use this -- the target
+    roams ~170 m, so a box holding the full flight reduces the chase itself to a
+    few pixels -- they use `_camera_track` instead.
+    """
     allp = np.concatenate([t for t in tracks if t.size], 0)
     allp = allp[np.isfinite(allp).all(1)]
     lo, hi = allp.min(0) - 3, allp.max(0) + 3
     rng = (hi - lo).max()
     ctr = (hi + lo) / 2
     return ctr - rng / 2, ctr + rng / 2
+
+
+def _camera_track(recs: list[dict], frames: list[int], alpha: float = 0.06,
+                  span_min: float = 40.0) -> list[tuple[np.ndarray, np.ndarray]]:
+    """A chase camera shared by every panel of a side-by-side clip.
+
+    A static box cannot work here: the target itself roams ~170 m, so the whole
+    flight only fits in a cube in which the actual chase is a few pixels wide.
+    The camera therefore tracks the target (the one object common to all panels)
+    and its span follows the MEDIAN pursuer-target separation, so it zooms in as
+    the chase closes. One camera for all panels, so the panels stay comparable;
+    a pursuer that is far outside is NaN-clipped by `_clip` and its overlay says
+    `(pursuer off view)` -- the printed separation is always the true one.
+    Centre and span are EMA-smoothed so the view glides instead of jumping.
+    """
+    anchor = max(recs, key=lambda r: len(r["drone"]))["target"]
+    ctr = sp = None
+    out: list[tuple[np.ndarray, np.ndarray]] = []
+    for t in frames:
+        c = anchor[min(t, len(anchor) - 1)].astype(float)
+        seps = [float(np.linalg.norm(r["drone"][min(t, len(r["drone"]) - 1)]
+                                     - r["target"][min(t, len(r["target"]) - 1)]))
+                for r in recs]
+        s = max(span_min, 2.4 * float(np.median(seps)) + 20.0)
+        ctr = c if ctr is None else (1 - alpha) * ctr + alpha * c
+        sp = s if sp is None else (1 - alpha) * sp + alpha * s
+        half = np.full(3, sp / 2)
+        out.append((ctr - half, ctr + half))
+    return out
+
+
+def _clip(P: np.ndarray, lo: np.ndarray, hi: np.ndarray) -> np.ndarray:
+    """Blank (NaN) every sample outside the view box, so lines break at the edge."""
+    out = np.array(P, dtype=float, copy=True)
+    inside = ((out >= lo) & (out <= hi)).all(1)
+    out[~inside] = np.nan
+    return out
 
 
 def render_one(rec: dict, out: Path, fps: int = 30, stride: int = 3,
@@ -197,14 +241,15 @@ def render_one(rec: dict, out: Path, fps: int = 30, stride: int = 3,
     # by DECISION, drone[] by env step. They coincide at action_repeat=1, which
     # every arm in this campaign uses, but clamp anyway rather than mis-align.
     n_obs = len(observed)
-    lo, hi = _bounds(drone, target, observed if sigma > 0 else np.empty((0, 3)))
+    # Chase camera, not a static box: the target roams far enough that a cube
+    # holding the whole flight renders the chase itself as a few pixels.
+    cam = _camera_track([rec], idx)
 
     fig = plt.figure(figsize=(13.0, 6.6), dpi=110)
     gs = fig.add_gridspec(1, 2, width_ratios=[1.75, 1.0], wspace=0.17)
     ax = fig.add_subplot(gs[0, 0], projection="3d")
     axd = fig.add_subplot(gs[0, 1])
 
-    ax.set_xlim(lo[0], hi[0]); ax.set_ylim(lo[1], hi[1]); ax.set_zlim(max(0, lo[2]), hi[2])
     ax.set_xlabel("x (m)"); ax.set_ylabel("y (m)"); ax.set_zlabel("alt (m)")
 
     (d_line,) = ax.plot([], [], [], "-", color=_BLUE, lw=2.1, label=f"pursuer: {rec['label']}")
@@ -246,18 +291,23 @@ def render_one(rec: dict, out: Path, fps: int = 30, stride: int = 3,
     def upd(fi: int):
         i = idx[fi]
         s = max(0, i - trail * stride)
-        d_line.set_data(drone[s:i + 1, 0], drone[s:i + 1, 1]); d_line.set_3d_properties(drone[s:i + 1, 2])
-        t_line.set_data(target[s:i + 1, 0], target[s:i + 1, 1]); t_line.set_3d_properties(target[s:i + 1, 2])
-        d_dot.set_data(drone[i:i + 1, 0], drone[i:i + 1, 1]); d_dot.set_3d_properties(drone[i:i + 1, 2])
-        t_dot.set_data(target[i:i + 1, 0], target[i:i + 1, 1]); t_dot.set_3d_properties(target[i:i + 1, 2])
-        link.set_data([drone[i, 0], target[i, 0]], [drone[i, 1], target[i, 1]])
-        link.set_3d_properties([drone[i, 2], target[i, 2]])
+        lo, hi = cam[fi]
+        dr, tg = _clip(drone, lo, hi), _clip(target, lo, hi)
+        ob, fl = _clip(observed, lo, hi), _clip(filtered, lo, hi)
+        d_line.set_data(dr[s:i + 1, 0], dr[s:i + 1, 1]); d_line.set_3d_properties(dr[s:i + 1, 2])
+        t_line.set_data(tg[s:i + 1, 0], tg[s:i + 1, 1]); t_line.set_3d_properties(tg[s:i + 1, 2])
+        d_dot.set_data(dr[i:i + 1, 0], dr[i:i + 1, 1]); d_dot.set_3d_properties(dr[i:i + 1, 2])
+        t_dot.set_data(tg[i:i + 1, 0], tg[i:i + 1, 1]); t_dot.set_3d_properties(tg[i:i + 1, 2])
+        link.set_data([dr[i, 0], tg[i, 0]], [dr[i, 1], tg[i, 1]])
+        link.set_3d_properties([dr[i, 2], tg[i, 2]])
         if sigma > 0 and n_obs:
             a, b = max(0, min(i, n_obs - 1) - 24), min(i, n_obs - 1) + 1
-            o_dots.set_data(observed[a:b, 0], observed[a:b, 1]); o_dots.set_3d_properties(observed[a:b, 2])
+            o_dots.set_data(ob[a:b, 0], ob[a:b, 1]); o_dots.set_3d_properties(ob[a:b, 2])
         if ema > 0 and n_obs:
             a, b = max(0, min(i, n_obs - 1) - trail), min(i, n_obs - 1) + 1
-            f_line.set_data(filtered[a:b, 0], filtered[a:b, 1]); f_line.set_3d_properties(filtered[a:b, 2])
+            f_line.set_data(fl[a:b, 0], fl[a:b, 1]); f_line.set_3d_properties(fl[a:b, 2])
+        ax.set_xlim(lo[0], hi[0]); ax.set_ylim(lo[1], hi[1])
+        ax.set_zlim(max(0.0, lo[2]), max(hi[2], lo[2] + 1.0))
         ax.view_init(elev=24, azim=(fi * 0.4) % 360)
         cursor.set_data([i * dt], [dist[i]])
         vline.set_data([i * dt, i * dt], [0, dist[i]])
@@ -279,13 +329,12 @@ def render_grid(recs: list[dict], out: Path, fps: int = 25, scenario: str = "") 
     stride = max(1, max(len(r["drone"]) for r in recs) // 320)
     Tmax = max(len(r["drone"]) for r in recs)
     frames = list(range(0, Tmax, stride)) + [Tmax - 1]
-    lo, hi = _bounds(*[r[k] for r in recs for k in ("drone", "target")])
+    cam = _camera_track(recs, frames)
 
     fig = plt.figure(figsize=(6.6 * n, 6.4), dpi=110)
     panels = []
     for j, r in enumerate(recs):
         axj = fig.add_subplot(1, n, j + 1, projection="3d")
-        axj.set_xlim(lo[0], hi[0]); axj.set_ylim(lo[1], hi[1]); axj.set_zlim(max(0, lo[2]), hi[2])
         axj.set_xlabel("x (m)"); axj.set_ylabel("y (m)"); axj.set_zlabel("alt (m)")
         sig = float(r["sigma"])
         v = "CAUGHT " + f"{float(r['time_to_capture']):.1f}s" if bool(r["caught"]) else str(r["outcome"]).upper()
@@ -306,25 +355,95 @@ def render_grid(recs: list[dict], out: Path, fps: int = 25, scenario: str = "") 
     def upd(fi: int):
         t = frames[fi]
         az = (fi * 0.4) % 360
+        gl, gh = cam[fi]
         for axj, dl, tl, dd, td, tx, r in panels:
-            D, Tg = r["drone"], r["target"]
+            Dtrue, Ttrue = r["drone"], r["target"]
             dt = float(r["dt"])
-            i = min(t, len(D) - 1)
+            i = min(t, len(Dtrue) - 1)
+            over = t >= len(Dtrue) - 1
+            # A finished panel holds its own last moment, framed on its own
+            # endgame -- following the shared camera (which keeps chasing the
+            # still-flying target of the longer episode) would push a caught
+            # pursuer off view and read as a failure.
+            if over:
+                c = Ttrue[-1].astype(float)
+                half = np.full(3, max(40.0, 2.4 * float(np.linalg.norm(Dtrue[-1] - Ttrue[-1])) + 20.0) / 2)
+                lo, hi = c - half, c + half
+            else:
+                lo, hi = gl, gh
+            D, Tg = _clip(Dtrue, lo, hi), _clip(Ttrue, lo, hi)
             s = max(0, i - 140)
             dl.set_data(D[s:i + 1, 0], D[s:i + 1, 1]); dl.set_3d_properties(D[s:i + 1, 2])
             tl.set_data(Tg[s:i + 1, 0], Tg[s:i + 1, 1]); tl.set_3d_properties(Tg[s:i + 1, 2])
             dd.set_data(D[i:i + 1, 0], D[i:i + 1, 1]); dd.set_3d_properties(D[i:i + 1, 2])
             td.set_data(Tg[i:i + 1, 0], Tg[i:i + 1, 1]); td.set_3d_properties(Tg[i:i + 1, 2])
-            sep = float(np.linalg.norm(D[i] - Tg[i]))
-            over = t >= len(D) - 1
-            tag = ("*** CAUGHT ***" if bool(r["caught"]) else str(r["outcome"]).upper()) if over else "chasing..."
-            tx.set_text(f"t = {i * dt:4.1f} s\nsep = {sep:5.1f} m\n{tag}")
+            sep = float(np.linalg.norm(Dtrue[i] - Ttrue[i]))
+            tag =("*** CAUGHT ***" if bool(r["caught"]) else str(r["outcome"]).upper()) if over else "chasing..."
+            # The clock is GLOBAL (the longest episode drives it) and a panel
+            # that has already ended says so, rather than silently freezing at
+            # its own last timestamp and reading like a different clock.
+            held = "   [ended]" if (over and i < t) else ""
+            # The separation is always the TRUE one; the marker may be missing
+            # because the pursuer has wandered out of the shared view box.
+            if not np.isfinite(D[i]).all():
+                tag += "   (pursuer off view)"
+            tx.set_text(f"t = {t * dt:4.1f} s{held}\nsep = {sep:5.1f} m\n{tag}")
+            axj.set_xlim(lo[0], hi[0]); axj.set_ylim(lo[1], hi[1])
+            axj.set_zlim(max(0.0, lo[2]), max(hi[2], lo[2] + 1.0))
             axj.view_init(elev=24, azim=az)
         return []
 
     anim = FuncAnimation(fig, upd, frames=len(frames), interval=1000 / fps, blit=False)
     out.parent.mkdir(parents=True, exist_ok=True)
     anim.save(str(out), writer=FFMpegWriter(fps=fps, bitrate=3200))
+    plt.close(fig)
+    print(f"  wrote {out}")
+
+
+def render_sheet(recs: list[dict], out: Path, scenario: str = "") -> None:
+    """One static top-down panel per arm -- the whole folder on a single slide.
+
+    A video shows one arm at a time and a reviewer cannot hold eleven clips in
+    their head. The contact sheet is the index: same axes everywhere, so the
+    shape of each chase is directly comparable, and the clips are the detail
+    view for whichever two panels prompt a question.
+    """
+    rows = sorted(recs, key=lambda r: (float(r["sigma"]), float(r["ema"]), r["slug"]))
+    n = len(rows)
+    ncol = min(6, n)
+    nrow = int(np.ceil(n / ncol))
+    lo, hi = _bounds(*[r[k] for r in rows for k in ("drone", "target")])
+    # Three-line titles need real vertical room: at the default spacing row 2's
+    # title lands on top of row 1's x-axis.
+    fig, axes = plt.subplots(nrow, ncol, figsize=(3.05 * ncol, 4.15 * nrow), dpi=150)
+    axes = np.atleast_1d(axes).ravel()
+    for ax, r in zip(axes, rows):
+        D, Tg = r["drone"], r["target"]
+        caught = bool(r["caught"])
+        ax.plot(Tg[:, 0], Tg[:, 1], "-", color=_RED, lw=1.3, label="target")
+        ax.plot(D[:, 0], D[:, 1], "-", color=_BLUE, lw=1.5, label="pursuer")
+        ax.plot(D[0, 0], D[0, 1], "o", color=_BLUE, ms=5)
+        ax.plot(Tg[0, 0], Tg[0, 1], "o", color=_RED, ms=5)
+        ax.plot(D[-1, 0], D[-1, 1], "*" if caught else "x",
+                color="#2ca02c" if caught else "#111111", ms=13 if caught else 9,
+                markeredgewidth=2)
+        sig, ema = float(r["sigma"]), float(r["ema"])
+        head = f"{r['label']}\nsigma={sig:g}" + (f", EMA a={ema:g}" if ema else "")
+        tail = (f"CAUGHT {float(r['time_to_capture']):.1f} s" if caught
+                else f"{str(r['outcome']).upper()}, min {float(r['min_distance']):.1f} m")
+        ax.set_title(f"{head}\n{tail}", fontsize=8.4,
+                     color="#1a7a1a" if caught else "#a11")
+        ax.set_xlim(lo[0], hi[0]); ax.set_ylim(lo[1], hi[1])
+        ax.set_aspect("equal"); ax.grid(alpha=0.22, lw=0.6)
+        ax.tick_params(labelsize=6.5)
+    for ax in axes[n:]:
+        ax.axis("off")
+    axes[0].legend(fontsize=7, loc="lower left")
+    fig.suptitle(f"One episode, eleven policies -- {scenario}  (top-down; * = capture, x = miss)",
+                 fontsize=12.5, fontweight="bold")
+    fig.tight_layout(rect=(0, 0, 1, 0.945), h_pad=3.0, w_pad=1.1)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out)
     plt.close(fig)
     print(f"  wrote {out}")
 
@@ -372,6 +491,15 @@ def write_manifest(recs: list[dict], root: Path, seed: int, start_d: float) -> N
         lines.append(f"| `video/{r['slug']}.mp4` | {r['label']} | {float(r['sigma']):g} | "
                      f"{float(r['ema']):g} | {r['outcome']} | {ct} | "
                      f"{float(r['min_distance']):.2f} m |")
+    slugs = {r["slug"] for r in rows}
+    extra = sorted(p for p in (root / "video").glob("*.mp4") if p.stem not in slugs)
+    if extra or (root / "overview.png").exists():
+        lines += ["", "**Comparisons.**", ""]
+        if (root / "overview.png").exists():
+            lines.append("- `overview.png` — all arms as one static top-down contact sheet; "
+                         "the index for the clips.")
+        for p in extra:
+            lines.append(f"- `video/{p.name}` — side-by-side, shared clock and shared axes.")
     lines += [
         "",
         "`traj/*.npz` holds the raw tracks (`drone`, `target`, `observed`, "
@@ -399,6 +527,8 @@ def main() -> int:
     ap.add_argument("--render-only", action="store_true",
                     help="re-render from traj/*.npz, no physics")
     ap.add_argument("--no-video", action="store_true", help="roll out and save npz only")
+    ap.add_argument("--sheet", action="store_true",
+                    help="static top-down contact sheet of every flown arm (no video)")
     ap.add_argument("--grid", default="", help="comma-separated slugs for a side-by-side clip")
     ap.add_argument("--grid-name", default="grid")
     ap.add_argument("--out-root", default="results/demo")
@@ -420,10 +550,10 @@ def main() -> int:
     want = [s for s in args.arms.split(",") if s] or [a[0] for a in ARMS]
     recs: list[dict] = []
     for slug, label, kind, ckpt, sigma, ema in ARMS:
-        if slug not in want and not args.grid:
+        if slug not in want and not (args.grid or args.sheet):
             continue
         npz = root / "traj" / f"{slug}.npz"
-        if args.render_only or (args.grid and npz.exists()):
+        if args.render_only or args.sheet or (args.grid and npz.exists()):
             if not npz.exists():
                 print(f"[demo] {slug}: no npz, skipping")
                 continue
@@ -445,6 +575,13 @@ def main() -> int:
         start_d = float(np.linalg.norm(recs[0]["drone"][0] - recs[0]["target"][0]))
 
     scen = f"seed {seed}, initial separation {start_d:.1f} m"
+    if args.sheet:
+        render_sheet(recs, root / "overview.png", scenario=scen)
+        # Refresh the index too: --sheet is the natural last step after the
+        # per-arm and side-by-side clips exist, so this is where the README
+        # can finally list all of them.
+        write_manifest(recs, root, seed, start_d)
+        return 0
     if args.grid:
         want_grid = [s for s in args.grid.split(",") if s]
         by = {r["slug"]: r for r in recs}

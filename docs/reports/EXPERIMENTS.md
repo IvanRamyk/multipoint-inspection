@@ -2010,3 +2010,24 @@ algorithms:
 ```bash
 ./venv/bin/python scripts/analysis/ppo_vs_dreamer_analysis.py
 ```
+
+### Figures and clips for a talk
+
+The two slide-grade figures (the σ dose-response with its σ₅₀ footer, and best-Dreamer vs best-PPO
+on samples / hours / reward / noise) and the fixed-scenario demo folder:
+
+```bash
+./venv/bin/python scripts/analysis/plot_dose_response.py      # -> results/figures/dose_response_sigma.{png,pdf}
+./venv/bin/python scripts/analysis/plot_best_vs_best.py       # -> results/figures/best_vs_best.{png,pdf}
+
+# one far-spawn episode flown by every arm, then the index sheet
+./venv/bin/python scripts/analysis/demo_scenario.py --seed 900045
+./venv/bin/python scripts/analysis/demo_scenario.py --seed 900045 \
+    --grid drm_tp8,ppo_tp8 --grid-name A_dreamer_vs_ppo_sigma8
+./venv/bin/python scripts/analysis/demo_scenario.py --seed 900045 --sheet
+```
+
+Everything in `results/demo/<scenario>/` is one episode, so it is an **illustration, not a
+measurement** — the rates in this document are means over 100 episodes per cell, and a single clip
+can capture where its arm's rate is low. Its value is that the seed, the target's route and the
+noise realisation are identical across clips, so anything visibly different is the arm.
