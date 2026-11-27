@@ -29,8 +29,12 @@ pursuit law is hand-coded. A scripted lead-pursuit controller is the reference b
 | E11 | **Independent verification, 200 fresh seeds** | Nov 2026 | primitive_drone ~45 cm | state-only | 1.2 m | ~2 m/s | PPO-MLP 141k | **97.6% ±4.8%** (5 seeds, 0.1% crash) | **PARITY confirmed under DreamerV3's own eval protocol** (99.3%) |
 | E12 | Observation robustness (noise / latency / evasive) | Nov 2026 | primitive_drone ~45 cm | state-only | 1.2 m | ~2 m/s | PPO 141k vs S | noise σ=4: 93.2% vs 89.5%; σ=8: 15.8% vs 40.0% | **one retraction + three nulls + one survivor.** Same knee for both; the survivor sits at 6.7× the catch radius |
 | E12c | **A one-scalar EMA vs the world model** | Nov 2026 | primitive_drone ~45 cm | state-only | 1.2 m | ~2 m/s | scripted law + EMA | **93%** @σ=8 (vs Dreamer 40%, PPO 15.8%) | **claim 4 killed quantitatively.** Dreamer's noise tolerance = 2.4× reduction, a free EMA gives 4.4×. Monotone α-ladder matching √(α/(2−α)) across 5 cells |
+| E12d | **The memory control: PPO + LSTM / frame-stack** | Nov 27 | primitive_drone ~45 cm | state-only | 1.2 m | ~2 m/s | PPO+LSTM, 2 seeds | **84.5%** @σ=10 (vs Dreamer 16.5%) | **claim 4 killed as a *world-model* claim.** Same budget + one memory flag beats the world model *and* the EMA; noise tolerance belongs to temporal state, not to model-based RL |
+| E12e | Where does the noise go? (control effort) | Nov 26 | primitive_drone ~45 cm | state-only | 1.2 m | ~2 m/s | re-read of E12/E12c cells | Dreamer effort 0.88→0.92 over a 10× σ sweep; PPO ×17 | real and seed-replicated, but **demoted by E12d** to a *signature* of filtering, not the mechanism (LSTM's effort inflates ×11 and still wins) |
+| E12f | Noise dose-response, σ=0…10 | Nov 27 | primitive_drone ~45 cm | state-only | 1.2 m | ~2 m/s | 4 arms × 10 σ, 45 cells | σ₅₀: scripted 3.09, PPO 5.89, Dreamer 7.20 | **branch (a), plateau.** The σ=8 ratio (2.5×) is a steep-curve artifact; the honest effect is a **×1.2 horizontal shift**, per-run-disjoint at 5 of 7 σ levels |
 | E13 | **Unmodified reward, deconfounded** | Nov 2026 | primitive_drone ~45 cm | state-only | 1.2 m | ~2 m/s | PPO-MLP 141k | **1.7%** (3 seeds @2M; 0/5/0) | **DreamerV3's one decisive win.** Full machinery, 6× the budget, one variable — PPO does not learn it; Dreamer gets 99.3% @330k |
 | E14 | Sample efficiency: samples, hours, break-even | Nov 2026 | primitive_drone ~45 cm | state-only | 1.2 m | ~2 m/s | PPO 141k vs S | @326k: Dreamer 91% / PPO 1.6% (14 seeds) | Dreamer wins **samples**; PPO wins **wall-clock 29×**. Break-even 76 ms/env-step — the real drone is 33 ms |
+| E16 | PPO at 9.83M params on the unmodified reward | Nov 27 | primitive_drone ~45 cm | state-only | 1.2 m | ~2 m/s | PPO 9.83M | **0.0%** @2M (67% crash) | the capacity null holds on the *second* axis too: matching DreamerV3's parameter count does not recover E13 |
 
 **Arc of best success:** 2% (original cf2x vision task) → 70% (curriculum) → *(reframe: loiter vs
 pursuit)* → 77% → 94% → 97% → **99.3%** (realistic redesign).
@@ -54,19 +58,30 @@ out what, if anything, the world model buys. Two hold up, two do not:
 | **1. Reward specification** | ✅ **holds, decisively** | Remove the two hand-written shaping terms and PPO gets **1.7%** at 2M steps with full machinery (E13); DreamerV3 gets **99.3%** at 330k from the same reward. One variable, ~58× gap, 6× the budget. |
 | **2. Sample efficiency** | ✅ holds on samples, ❌ **reverses on wall-clock** | At DreamerV3's 326k stable-solve budget: Dreamer **91%**, PPO **1.6%** (14 seeds). But PPO reaches ≥90% in **0.94 h** on a laptop CPU vs DreamerV3's **27.4 h** on a dedicated GPU — **29× faster in hours**. Break-even is 76 ms per env-step; this sim is 2.4 ms and a real 30 Hz drone is 33 ms, so both are on PPO's side (E14). |
 | **3. Deployment footprint** | ❌ reversed | DreamerV3 flies 4.48M of its 9.7M params at 1.44 ms/step; PPO flies 70.7k at 0.18 ms — **63×** smaller. A 30 Hz tick is 33 ms, so neither is hardware-bound (E9b). |
-| **4. Observation robustness** | ❌ **null, and the survivor is dead too** (one retraction) | Evasive target: null. 100 ms latency: null. Position noise: null to σ=4 (3.3× the catch radius; PPO 93.2% vs 89.5%). The lone survivor at σ=8 (15.8% vs 40.0%) is beaten **93% vs 40%** by a one-scalar EMA on a hand-written controller, and DreamerV3's whole noise tolerance prices out at a 2.4× noise reduction against that filter's free 4.4× (E12, E12c). The original "PPO collapses, DreamerV3 is immune" result was **retracted**: a VecNormalize artifact on my side, biased in favour of the hypothesis I was testing. |
+| **4. Observation robustness** | ❌ **null as a *world-model* claim** — the effect is real, the explanation is not | Evasive target: null. 100 ms latency: null. Position noise: null to σ=4 (3.3× the catch radius; PPO 93.2% vs 89.5%). Beyond that DreamerV3 really does degrade more gently, but the full dose-response prices it at a **×1.2 horizontal shift** (σ₅₀ 7.20 vs PPO's 5.89), not the ×2.5 the σ=8 ratio suggests (E12f). And it is not the world model doing it: a one-scalar **EMA** on the hand-written controller holds 79% at σ=10, and **PPO + an LSTM on the identical budget holds 84.5% where DreamerV3 holds 16.5%** — retaining 96% of its own clean score against Dreamer's 17% (E12d). Noise tolerance tracks *temporal state*, which PPO can buy for one flag. The original "PPO collapses, DreamerV3 is immune" result was **retracted** separately: a VecNormalize artifact on my side, biased in favour of the hypothesis I was testing. |
 
 **So the honest headline is two sentences.** DreamerV3's real advantage on this task is that it
 needs **no reward engineering** and ~4.5× fewer environment samples; PPO matches it on success,
-beats it 29× in wall-clock and 63× in deployment footprint, and is equally robust to observation
-noise over the whole usable range. Capacity is not a factor either way (E9: 15–70× wider PPO nets
-are neutral-to-harmful).
+beats it 29× in wall-clock and 63× in deployment footprint, is equally robust to observation noise
+over the whole usable range, and *out*-survives it past that range once given the same memory the
+world model has (E12d). Capacity is not a factor either way (E9: 15–70× wider PPO nets are
+neutral-to-harmful; E16: parameter-matching does not recover the unmodified-reward result either).
 
-**Open as of the meeting:** E12c is answered — a fixed-α EMA reproduces *and exceeds* the σ=8 tail
-(93% vs 40%), so claim 4 is closed. E12d (does PPO + frame-stack / PPO + LSTM also reproduce it?)
-is still training and is now secondary confirmation rather than the deciding control. The one real
-hole: **3 DreamerV3 replication seeds**, since its side of every table above rests on 2 checkpoints
-from a single run, against PPO's 5–14 seeds.
+**Claim 4 is now closed, and it closed three times over.** E12c showed a fixed-α EMA exceeds the
+σ=8 tail (93% vs 40%). E12f showed the σ=8 *ratio* overstates the effect — on the full σ=0…10
+curve it is a ×1.2 horizontal shift. E12d gave PPO DreamerV3's memory without its world model and
+that arm **won outright** (84.5% vs 16.5% at σ=10). Every advantage measured for the world model
+that was not reward specification has now disappeared the moment it was given a matched control —
+which is the campaign's main methodological finding, and which points at exactly one unrun
+experiment: **partial observability** (ROADMAP §3.2), the only regime left where there is a hidden
+variable for a learned latent state to infer.
+
+**Open as of the meeting:** (a) **3 DreamerV3 replication seeds** — its side of every table above
+rests on 2 checkpoints from a single run, against PPO's 5–14 seeds. Two attempts died at startup on
+an fp16/grad-clip incompatibility; the fix (`bf16-mixed`) is verified on GPU (E17/`drmseed-bf16smoke`)
+and the relaunch is blocked only on vast.ai credit. (b) **E15**, the reward-sparsity ladder that
+turns E13's single point into a curve — stage 1 (n=1) gives f=1.0 97.6% / 0.3 69% / 0.1 16% /
+0.03 2% / 0 1.7%, with the knee between 0.3 and 0.1; stage 2 (seeds 2–3) is mid-run.
 
 ---
 
@@ -1775,6 +1790,94 @@ only committed `metrics/eval.csv` files and the TB event files already on disk).
     only after the obvious alternative explanation has been checked against an existing arm. Both
     are cheap. The 100% that triggered this was real, reproducible (E11 confirms 100% on 200 fresh
     seeds), and still did not mean what I said it meant.
+
+## E16 — does the one surviving win survive parameter matching? (the last escape route from E13)
+
+**Question.** E13 is the campaign's only decisive result: on the unmodified reward PPO gets 1.7%
+and DreamerV3 gets 99.3%. The standing objection is the one that has already demolished three other
+entries in this log — *the arms are not matched*. DreamerV3-S carries 9.7M parameters; the PPO arm
+that scores 1.7% carries 141k. If sparse-reward learning is a capacity problem, E13 measures
+network size, not algorithm, and the campaign has nothing left.
+
+E9 already answered the matched-capacity question on the *shaped* reward (neutral-to-harmful), but
+that is a different regime: with dense shaping every arm already solves the task, so there is no
+headroom for capacity to show up in. The sparse regime is where a capacity argument would actually
+be plausible.
+
+**Setup.** One cell, one variable: `cap/purereward_big` = the E13 recipe (unmodified reward, 2M
+steps, no shaping terms) with the `match_tot` network from E9 — **9.83M parameters, matching
+DreamerV3-S's total to 10%**. Everything else byte-identical to E13's `purereward`. n=1,
+precommitted band: *0–10% is "capacity does not explain E13"; >30% would overturn it.*
+
+**Result.** **0.0% final, 2.0% best**, both at 2M steps (21 eval points, 100 episodes each).
+Failure modes at the final point: **67% crash**, 33% timeout, mean closest approach **16.6 m**
+against a 1.2 m catch radius. The 141k arm on the same reward gets 1.7% ± 3% (3 seeds).
+
+**Verdict: inside the precommitted null band, and if anything worse.** Matching DreamerV3's
+parameter count on the unmodified reward does not recover E13 — the big net does not merely fail to
+learn the task, it fails *more violently* (67% crash vs the small arm's 45%), which is the ordinary
+signature of a high-capacity policy overfitting a reward signal that carries no gradient toward the
+goal. **The capacity null now holds on both axes** — shaped reward (E9) and sparse reward (E16) —
+so E13 cannot be explained away as a network-size artifact, and the "what does a world model buy"
+question keeps its one surviving answer.
+
+**Caveat on the record.** n=1, which by this log's own rule (lesson 11) buys a *number*, not a
+*verdict*. It is published as a verdict here only because it falls inside a band precommitted
+before the run, and because the direction is the conservative one: a null that was pre-registered
+as a null is not the failure mode n=1 usually produces.
+
+**Artifacts.** `results/ppo_vs_dreamer/cap/purereward_big/ppo/1/metrics/eval.csv`. Summary row in
+`scripts/analysis/cap_summary.py`. Figure 3 (`fig3_equal_parameter_count`) carries the shaped-reward
+half of the same argument.
+
+---
+
+## E17 — why two DreamerV3 seeds died at startup, and the fix (infrastructure, not science)
+
+**Question.** The one hole in the comparison is that DreamerV3's side rests on **2 checkpoints from
+a single run** against PPO's 5–14 seeds. Two replication seeds were launched on vast.ai on 26 Nov;
+both appeared to train, billed ~11 h (~$1.68) between them, and produced tfevents containing a
+single tag — `hp_metric`. No losses, no rewards, no checkpoints.
+
+**Diagnosis.** Both died in the first gradient step on:
+
+```
+NotImplementedError: Gradient clipping is not implemented for optimizers handling the unscaling
+```
+
+Lightning Fabric refuses to clip gradients when the optimizer handles AMP unscaling itself. Recent
+torch sets `Adam._step_supports_amp_scaling = True`, so `fp16` + `fabric.clip_gradients` — which
+sheeprl's DreamerV3 always calls — became unreachable. **This is a torch-version regression, not a
+bad config**: the September run that produced the 99.3% result used the same `fabric.precision=16-mixed`
+on an older image. Any campaign resuming a months-old GPU recipe on a fresh box is exposed to this.
+
+**Fix.** `bf16-mixed`: bfloat16 AMP uses no `GradScaler`, so the unscaling branch is never entered.
+Requires Ampere or newer — the A4000 the campaign rents qualifies.
+
+Two secondary problems surfaced with it and both are fixed in code:
+
+1. `deploy/train_remote.sh` hardcodes `fabric.precision=16-mixed`, and that file is in the
+   measurement layer (not editable from this loop). The override therefore has to win *after* it,
+   which Hydra does not guarantee for a repeated key. `scripts/train_dreamer.py::_dedupe_overrides`
+   now drops every earlier occurrence of a repeated `key=value` and logs what it dropped.
+2. The failure was invisible for 11 h because nothing watched for "tfevents exist but contain only
+   `hp_metric`". A run that crashes *after* the process-level health check still looks alive.
+
+**Verification.** `drmseed-bf16smoke` (RTX A4000 @ $0.088/h, 6k steps): log line
+`Using bfloat16 Automatic Mixed Precision (AMP)`, `ckpt_3000_0.ckpt` written, and **19 scalar tags**
+with live values — `Loss/world_model_loss` 2.3515 @4032 (n=7), `Loss/policy_loss` 0.0227,
+`Rewards/rew_avg` -1231.69. Against the failed runs' single `hp_metric`, that is the discriminating
+observation. Instance reaped immediately.
+
+**Status.** Fix verified end-to-end on GPU; the n=3 relaunch is blocked only on vast.ai credit
+(balance $2.79, need ~$25). The honest statement for the meeting is that **DreamerV3 is still n=1**
+and the reason is billing, not physics.
+
+**Artifacts.** `scripts/train_dreamer.py::_dedupe_overrides` (commit `4fccb72`), ledger rows
+`DRM-SEEDS-chase_pursuit_big_v3-s{11,12}` and `drmseed-bf16smoke` in
+`experiments/campaigns/2026-11-ppo-vs-dreamer/runs.jsonl`.
+
+---
 
 ## Reproduction
 
