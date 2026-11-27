@@ -499,7 +499,8 @@ def write_manifest(recs: list[dict], root: Path, seed: int, start_d: float) -> N
             lines.append("- `overview.png` — all arms as one static top-down contact sheet; "
                          "the index for the clips.")
         for p in extra:
-            lines.append(f"- `video/{p.name}` — side-by-side, shared clock and shared axes.")
+            lines.append(f"- `video/{p.name}` — side-by-side on a shared clock and a shared "
+                         "chase camera; a panel that has ended holds its endgame.")
     lines += [
         "",
         "`traj/*.npz` holds the raw tracks (`drone`, `target`, `observed`, "
