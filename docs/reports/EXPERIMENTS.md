@@ -2035,6 +2035,23 @@ on samples / hours / reward / noise) and the fixed-scenario demo folder:
 ./venv/bin/python scripts/analysis/demo_scenario.py --seed 900045 --sheet
 ```
 
+The **minimal set for an actual talk** — five figures and two clips, simple captions, two-word axis
+labels, nothing diagnostic — is kept separate, because the figures above are built to survive a
+reviewer and a slide is not:
+
+```bash
+./venv/bin/python scripts/analysis/presentation.py            # -> results/presentation/0{1..5}_*.png
+./venv/bin/python scripts/analysis/demo_scenario.py --seed 900045 \
+    --grid drm_tp0,ppo_tp0 --minimal --title "Clean sensor" \
+    --grid-out results/presentation/video_clean.mp4
+./venv/bin/python scripts/analysis/demo_scenario.py --seed 900045 \
+    --grid drm_tp8,ppo_tp8 --minimal --title "Noisy sensor" \
+    --grid-out results/presentation/video_noisy.mp4
+```
+
+`results/presentation/README.md` states for each figure which n it averages over and what the
+number means — the caveats the figures themselves deliberately omit.
+
 Everything in `results/demo/<scenario>/` is one episode, so it is an **illustration, not a
 measurement** — the rates in this document are means over 100 episodes per cell, and a single clip
 can capture where its arm's rate is low. Its value is that the seed, the target's route and the

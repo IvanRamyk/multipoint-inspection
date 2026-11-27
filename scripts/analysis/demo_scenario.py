@@ -323,8 +323,29 @@ def render_one(rec: dict, out: Path, fps: int = 30, stride: int = 3,
     print(f"  wrote {out}")
 
 
-def render_grid(recs: list[dict], out: Path, fps: int = 25, scenario: str = "") -> None:
-    """Several arms of the SAME scenario side by side, on a shared clock."""
+# Slide labels: the arm names carry their parameter counts because the report
+# needs to tell `ppo` from `ppomatch`, which is noise on a slide where only two
+# arms are shown side by side.
+SHORT = {
+    "scripted": "Hand-coded", "ema01": "Hand-coded + filter",
+    "ema03": "Hand-coded + filter", "ppo": "PPO", "ppomatch": "PPO",
+    "lstm": "PPO + LSTM", "drm": "DreamerV3",
+}
+
+
+def _short(rec: dict) -> str:
+    return SHORT.get(str(rec["slug"]).rsplit("_", 1)[0], str(rec["label"]))
+
+
+def render_grid(recs: list[dict], out: Path, fps: int = 25, scenario: str = "",
+                minimal: bool = False, title: str = "") -> None:
+    """Several arms of the SAME scenario side by side, on a shared clock.
+
+    `minimal` is the slide variant: the method's name, the clock, the current
+    separation, and nothing else. Everything it drops (sigma, EMA alpha, the
+    scenario line, the off-view warning) is diagnostic -- useful when deciding
+    whether a clip is trustworthy, pure clutter once that is settled.
+    """
     n = len(recs)
     stride = max(1, max(len(r["drone"]) for r in recs) // 320)
     Tmax = max(len(r["drone"]) for r in recs)
@@ -338,19 +359,27 @@ def render_grid(recs: list[dict], out: Path, fps: int = 25, scenario: str = "") 
         axj.set_xlabel("x (m)"); axj.set_ylabel("y (m)"); axj.set_zlabel("alt (m)")
         sig = float(r["sigma"])
         v = "CAUGHT " + f"{float(r['time_to_capture']):.1f}s" if bool(r["caught"]) else str(r["outcome"]).upper()
-        axj.set_title(f"{r['label']}\nsigma={sig:g}" + (f", EMA a={float(r['ema']):g}" if float(r["ema"]) else "")
-                      + f"   [{v}]", fontsize=11, fontweight="bold")
+        if minimal:
+            axj.set_title(_short(r), fontsize=17, fontweight="bold")
+        else:
+            axj.set_title(f"{r['label']}\nsigma={sig:g}" + (f", EMA a={float(r['ema']):g}" if float(r["ema"]) else "")
+                          + f"   [{v}]", fontsize=11, fontweight="bold")
         (dl,) = axj.plot([], [], [], "-", color=_BLUE, lw=2.1, label="pursuer")
         (tl,) = axj.plot([], [], [], "-", color=_RED, lw=2.0, label="target")
         (dd,) = axj.plot([], [], [], "o", color=_BLUE, ms=8)
         (td,) = axj.plot([], [], [], "o", color=_RED, ms=8)
-        tx = axj.text2D(0.02, 0.97, "", transform=axj.transAxes, fontsize=10,
+        tx = axj.text2D(0.02, 0.97, "", transform=axj.transAxes,
+                        fontsize=14 if minimal else 10,
                         va="top", family="monospace",
                         bbox=dict(facecolor="white", alpha=0.75, pad=3))
-        axj.legend(loc="upper right", fontsize=8.5)
+        axj.legend(loc="upper right", fontsize=11 if minimal else 8.5)
         panels.append((axj, dl, tl, dd, td, tx, r))
 
-    fig.suptitle(f"Same episode, same noise -- {scenario}", fontsize=13)
+    if minimal:
+        if title:
+            fig.suptitle(title, fontsize=19, fontweight="bold")
+    else:
+        fig.suptitle(f"Same episode, same noise -- {scenario}", fontsize=13)
 
     def upd(fi: int):
         t = frames[fi]
@@ -378,6 +407,14 @@ def render_grid(recs: list[dict], out: Path, fps: int = 25, scenario: str = "") 
             dd.set_data(D[i:i + 1, 0], D[i:i + 1, 1]); dd.set_3d_properties(D[i:i + 1, 2])
             td.set_data(Tg[i:i + 1, 0], Tg[i:i + 1, 1]); td.set_3d_properties(Tg[i:i + 1, 2])
             sep = float(np.linalg.norm(Dtrue[i] - Ttrue[i]))
+            if minimal:
+                end = "caught" if bool(r["caught"]) else "missed"
+                tx.set_text(f"t = {t * dt:4.1f} s\ndistance = {sep:5.1f} m"
+                            + (f"\n{end}" if over else ""))
+                axj.set_xlim(lo[0], hi[0]); axj.set_ylim(lo[1], hi[1])
+                axj.set_zlim(max(0.0, lo[2]), max(hi[2], lo[2] + 1.0))
+                axj.view_init(elev=24, azim=az)
+                continue
             tag =("*** CAUGHT ***" if bool(r["caught"]) else str(r["outcome"]).upper()) if over else "chasing..."
             # The clock is GLOBAL (the longest episode drives it) and a panel
             # that has already ended says so, rather than silently freezing at
@@ -532,6 +569,11 @@ def main() -> int:
                     help="static top-down contact sheet of every flown arm (no video)")
     ap.add_argument("--grid", default="", help="comma-separated slugs for a side-by-side clip")
     ap.add_argument("--grid-name", default="grid")
+    ap.add_argument("--minimal", action="store_true",
+                    help="slide variant of --grid: method name, clock, distance, nothing else")
+    ap.add_argument("--title", default="", help="suptitle for --minimal")
+    ap.add_argument("--grid-out", default="",
+                    help="write the --grid clip here instead of <scenario>/video/")
     ap.add_argument("--out-root", default="results/demo")
     ap.add_argument("--fps", type=int, default=30)
     ap.add_argument("--stride", type=int, default=3)
@@ -590,7 +632,10 @@ def main() -> int:
         if len(sel) < 2:
             print(f"[demo] grid needs >=2 flown arms, have {[r['slug'] for r in sel]}")
             return 1
-        render_grid(sel, root / "video" / f"{args.grid_name}.mp4", scenario=scen)
+        dest = (Path(args.grid_out) if args.grid_out
+                else root / "video" / f"{args.grid_name}.mp4")
+        render_grid(sel, dest, scenario=scen, minimal=args.minimal,
+                    title=args.title)
         return 0
 
     if not args.no_video:
