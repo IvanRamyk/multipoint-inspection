@@ -23,7 +23,7 @@ pursuit law is hand-coded. A scripted lead-pursuit controller is the reference b
 | E5 | **chase-big (redesign)** | Sep 2026 | primitive_drone ~45 cm | **state-only** | 1.2 m | ~2 m/s | S | **99.3%** (500 ep, 0 crashes) | **SOLVED** — matches tuned scripted on success, faster + safer |
 | E6 | **PPO vs DreamerV3** | Oct 2026 | primitive_drone ~45 cm | state-only | 1.2 m | ~2 m/s | S vs PPO-MLP | Dreamer 99% / PPO 3–10% (3 seeds, 2M steps) | six explanations for the gap tested and all refuted |
 | E7 | PPO with its own tuning | Nov 2026 | primitive_drone ~45 cm | state-only | 1.2 m | ~2 m/s | PPO-MLP | 26.3% ±11.5% (3 seeds) | **superseded by E8** — ceiling was my own `action_repeat=4`, not PPO |
-| E8 | **PPO at full 30 Hz, no curriculum — parity** | Nov 2026 | primitive_drone ~45 cm | state-only | 1.2 m | ~2 m/s | PPO-MLP 141k | **97.0% ±3%** (2 seeds @1.5M; 99/95, 0% crash) | **statistical tie with DreamerV3.** Three blockers, all mine. E6/E7 ceilings **retracted** |
+| E8 | **PPO at full 30 Hz, no curriculum — parity** | Nov 2026 | primitive_drone ~45 cm | state-only | 1.2 m | ~2 m/s | PPO-MLP 141k | **97.8% ±2%** (4 seeds @1.5M; 99/95/97/100, 0.3% crash) | **statistical tie with DreamerV3.** Three blockers, all mine. E6/E7 ceilings **retracted** |
 | E9 | Parameter-matched PPO vs Dreamer-S | Nov 2026 | primitive_drone ~45 cm | state-only | 1.2 m | ~2 m/s | PPO 2.1M & 9.8M params | 78.5% ±2% (2.1M) / 70% (9.8M) | capacity **neutral-to-harmful**; the 141k net wins |
 | E10 | LR decay (+ sharpened potential) | Nov 2026 | primitive_drone ~45 cm | state-only | 1.2 m | ~2 m/s | PPO-MLP 141k | 97.2% ±5% (4 seeds) | **null result** — LR decay does nothing; `prox` actively harmful. Verdict retracted (was written at n=1) |
 | E11 | **Independent verification, 200 fresh seeds** | Nov 2026 | primitive_drone ~45 cm | state-only | 1.2 m | ~2 m/s | PPO-MLP 141k | **97.6% ±4.8%** (5 seeds, 0.1% crash) | **PARITY confirmed under DreamerV3's own eval protocol** (99.3%) |
@@ -495,7 +495,7 @@ shaping from every transition. PPO must find the same law by sampling, and in th
 sampling produces either no motion (white noise under PID damping) or uncontrolled motion (gSDE) —
 never directed motion.
 
-**Verdict — RETRACTED. See E8: at a matched budget PPO reaches 97.0% ± 3% on this task, i.e.
+**Verdict — RETRACTED. See E8: at a matched budget PPO reaches 97.8% ± 2% on this task, i.e.
 parity.** The reasoning below is preserved verbatim because the *way* it was wrong is the most
 useful thing in this entry: it is a confident, six-refutations-deep argument for a categorical
 claim, built on a configuration (`action_repeat=4`, a spawn curriculum, a 2M budget whose curve was
@@ -665,13 +665,19 @@ catch radius** by the shared harness. 1.0–1.2M env_steps, local CPU, 4 envs, `
 | `combo` | batch 512 + closing 2.0 | 3 | 27.7% ± 7% | 11% | 62% | 7.8 m |
 | `rep2` | + `action_repeat` 4 → **2** | 3 | 17.7% ± 11% | 9% | 74% | 6.3 m |
 | `rep1` | + `action_repeat` 4 → **1** | 3 | 76.7% ± 9% | 8% | 15% | 17.3 m |
-| **`rep1_purev3`** | `rep1`, but trained on v3 directly (**no spawn curriculum**) | 2 @1.5M | **97.0% ± 3%** | **0%** | **3%** | **1.3 m** |
+| **`rep1_purev3`** | `rep1`, but trained on v3 directly (**no spawn curriculum**) | 4 @1.5M | **97.8% ± 2%** | **0.3%** | **2%** | 5.2 m\* |
 
 Per-seed `rep1`: **85% / 77% / 68%** (1.0–1.2M).
-Per-seed `rep1_purev3`: **99% / 95%** at the full 1.5M, plus **82%** for the one seed that was
-budget-limited to 1.2M and was still climbing when it stopped. Including that seed the three-seed
-mean is 92.0% ± 9%; **97.0% ± 3%** is the two seeds that actually ran the matched budget. Seeds 4–5
-are running to settle this at n=4 — read n=2 with the appropriate caution.
+Per-seed `rep1_purev3` at the full 1.5M: **99% / 95% / 97% / 100%**, plus **82%** for the one seed
+that was budget-limited to 1.2M and was still climbing when it stopped (excluded from the mean).
+**Settled at n=4** — this was n=2 / 97.0% ± 3% when seeds 4–5 were still running, and the two extra
+seeds moved it by 0.8 points, so the small-n caution that used to sit here is discharged.
+
+\*`min_distance_mean` is averaged over **misses only** (`eval_common.py:378`), so it is a
+"how close did the failures get" statistic on a shrinking denominator: there are just **9 misses in
+400 episodes** here, and seed 4's three of them (one crash, two timeouts, 12.8 m) carry the mean.
+Six of the nine came within 1.5 m. The n=2 value quoted previously (1.3 m) was two seeds' worth of
+near-misses; neither number says much at this capture rate, which is the point.
 
 **Result.**
 
@@ -696,21 +702,23 @@ are running to settle this at n=4 — read n=2 with the appropriate caution.
   at 0% crashes** — by far the tightest, safest approach in the campaign — while still capturing
   only 18%. "Arrives close, reliably, and can't finish" is a *control-resolution* signature, not
   a reward signature. That reading is what prompted testing the decision rate.
-- **The spawn curriculum was the second blocker, and deleting it is worth ~15 points.**
+- **The spawn curriculum was the second blocker, and deleting it is worth ~16 points.**
   `rep1_purev3` trains directly on the real 55 m-spawn v3 task — no curriculum, no distribution
-  shift between train and eval — and at **n=3** it **beats the curriculum arm on every axis**:
+  shift between train and eval — and at **n=5** it **beats the curriculum arm on every axis**:
 
   | | `rep1` (curriculum) | `rep1_purev3` (none) |
   |---|---|---|
-  | capture, matched 1.2M budget | 73.7% ± 12% | 88.3% ± 9% |
-  | capture, seeds that ran the full 1.5M | — | **97.0% ± 3%** (99 / 95) |
-  | per-seed final | 85 / 77 / 68 | 82\* / **99 / 95** |
-  | crash | 8% | **0%** |
-  | timeout | 15% | **3%** |
-  | mean `min_distance` | 17.3 m | **1.3 m** |
+  | capture, matched 1.2M budget | 73.7% ± 12% (n=3) | **90.0% ± 6%** (n=5) |
+  | capture, seeds that ran the full 1.5M | — | **97.8% ± 2%** (n=4) |
+  | per-seed final | 85 / 77 / 68 | 82\* / **99 / 95 / 97 / 100** |
+  | crash | 8% | **0.3%** |
+  | timeout | 15% | **2%** |
   | mean time-to-capture | — | **11 s** |
 
   \*budget-limited to 1.2M and still climbing when it stopped; excluded from the 1.5M mean.
+  Its 1.2M-bin value *is* included in the 1.2M row, which is the budget-matched comparison.
+  `min_distance` is dropped from this table on purpose: at 2% misses it is an average over nine
+  episodes and no longer a comparison (see the footnote above).
 
   Both seeds that ran the matched budget **plateau from ~1.12M** (s2: 91/90/87/91/98/93/97/99;
   s3: 95/96/91/94/93/95), so this is a converged result rather than another snapshot misread.
@@ -744,8 +752,8 @@ are running to settle this at n=4 — read n=2 with the appropriate caution.
   the *kind* of failure from "lost the target" to "reached it and missed", which is a much smaller
   remaining problem.
 
-**Verdict. The capability gap is gone.** At a matched 1.5M budget PPO reaches **97.0% ± 3%
-(99% / 95%)** with **0% crashes** on the unmodified v3 task — against DreamerV3-S's **99.3–99.5%**.
+**Verdict. The capability gap is gone.** At a matched 1.5M budget PPO reaches **97.8% ± 2%
+(99 / 95 / 97 / 100, n=4)** with **0.3% crashes** on the unmodified v3 task — against DreamerV3-S's **99.3–99.5%**.
 That is a statistical tie on success, not a 73-point gap.
 
 The number has been wrong four times in this campaign, every time in the same direction, and every
@@ -761,8 +769,8 @@ cause was mine, not PPO's:
 **E6's and E7's ceiling claims are retracted, and so are both of this entry's own earlier
 numbers.** What survives is narrow and should be stated exactly:
 
-- **Success rate: parity.** PPO 97.0% ± 3%, DreamerV3 99.3%. Both 0% crashes. The 2-point
-  difference is inside seed noise at n=2 (seeds 4–5 pending).
+- **Success rate: parity.** PPO 97.8% ± 2% (n=4), DreamerV3 99.3%. Crashes 0.3% vs 0%. The
+  1.5-point difference is inside seed noise — PPO's own seeds span 95–100%.
 - **Sample efficiency: DreamerV3 wins by ~4.5×.** 330k env_steps vs 1.5M. This is the real and
   defensible model-based claim, and it is the one the campaign should have been built around.
 - **Reward robustness: DreamerV3 wins outright.** It solves the task on the **unmodified** reward.
@@ -843,7 +851,7 @@ its own `num_params` into `run_info.json`, so the matching is auditable rather t
 - **Capacity is neutral.** `match_pol` lands at 80% / best 82% against the 15× smaller baseline's
   76.7% ± 9% — i.e. **inside the baseline's own seed spread**. A 15× parameter increase in the
   acting network buys nothing measurable. Combined with E8's `purev3` arm — **140,807 params,
-  97.0%**, the best result in the campaign — the span is a **70× range of onboard parameters in
+  97.8%**, the best result in the campaign — the span is a **70× range of onboard parameters in
   which the smallest network wins**, with the ordering set entirely by the training *task*
   (curriculum vs none), not by size. Capacity was never the constraint, at `action_repeat=4` or at 1.
 - **`match_tot` is actively worse** — 9.8M params finishing at **70% with 18% crashes** on a
@@ -897,7 +905,7 @@ head, never its critic.
 
 | | onboard params | latency/step | share of the 33.3 ms tick | peak RSS | capture |
 |---|---|---|---|---|---|
-| PPO `cap/rep1_purev3` (256,256) | **70,662** | **0.18 ms** | **0.5%** | 559 MB | **97.0% ± 3%** (n=2) |
+| PPO `cap/rep1_purev3` (256,256) | **70,662** | **0.18 ms** | **0.5%** | 559 MB | **97.8% ± 2%** (n=4) |
 | PPO `cap/rep1` (256,256, + curriculum) | 70,662 | 0.18 ms | 0.5% | 559 MB | 76.7% |
 | PPO `match_pol` (1024,1024) | 1,069,062 | 0.26 ms | 0.8% | 639 MB | 80% (n=1) |
 | PPO `match_tot` (2208,2208) | 4,919,430 | 0.71 ms | 2.1% | 784 MB | 70% (n=1) |
@@ -925,7 +933,7 @@ inference the world model is free, because it is not there.
 Two consequences worth keeping separate:
 - **If you are deployment-constrained, PPO is the better choice outright.** **70,662 params at
   0.18 ms** — microcontroller-class, 63× fewer flown params and 8× faster than Dreamer — for
-  **97.0% ± 3%** against Dreamer's 99.3%. When this entry was first written the same row read
+  **97.8% ± 2%** against Dreamer's 99.3%. When this entry was first written the same row read
   76.7% and the gap looked like 23 points that 63× the parameters had to buy; removing the spawn
   curriculum (E8) closed it to **~2 points, inside the ±3–4% eval noise floor** (lesson 2).
   Dreamer's extra 4.4 M flown parameters buy nothing measurable here.
@@ -970,7 +978,7 @@ that had been plumbed into `train_ppo.py` and never exercised:
 |---|---|---|---|---|---|---|
 | `purev3_lrdecay` | **100%** | **100%** | 1.51M (the end) | **0%** | **0%** | 11.0 s |
 | `purev3_prox` | 79% | 97% | 1.35M | 0% | 21% | 16.5 s |
-| `purev3` (base, n=2) | 97.0% ± 3% | 97.5% | ~1.12M onward | 0% | 3% | 11.1 s |
+| `purev3` (base, n=4) | 97.8% ± 2% | 98.5% | ~1.12M onward | 0% | 3% | 11.1 s |
 
 ~~**Verdict: linear LR decay is the highest-value single change found for PPO on this task, and
 `prox` is the control that explains why.** The two arms separate cleanly in *shape*, not just in
