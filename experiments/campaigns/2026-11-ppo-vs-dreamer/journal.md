@@ -304,3 +304,6 @@ this is now the ONE axis where the world model wins decisively.
 EXPERIMENTS.md headline rewritten as a 4-claim table: #1 reward
 specification HOLDS, #2 samples hold but wall-clock reverses 29x, #3
 footprint reversed 63x, #4 observation robustness NULL.
+- `2026-11-26T19:35:00Z` launch DRM-SEEDS-chase_pursuit_big_v3-s11 (DRM-SEEDS, chase_pursuit_big_v3.yaml, seed 11, vast) hash=sha256:169afb8d3178ca2de06329fc1dd2c6f6
+- `2026-11-26T19:39:46Z` launch DRM-SEEDS-chase_pursuit_big_v3-s12 (DRM-SEEDS, chase_pursuit_big_v3.yaml, seed 12, vast) hash=sha256:169afb8d3178ca2de06329fc1dd2c6f6
+- `2026-11-27T05:31:35Z` launch drmseed-bf16smoke (DRM-SEEDS, chase_pursuit_big_v3.yaml, seed 11, vast) hash=sha256:97ba8307a2c6ad079685b9aef2f4e143

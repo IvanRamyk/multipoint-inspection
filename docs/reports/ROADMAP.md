@@ -17,7 +17,7 @@ sheeprl; PPO via SB3. Four candidate advantages for the world model were tested:
 | **1. Needs no reward engineering** | ✅ **holds decisively** | Unmodified reward: PPO **1.7%** @2M steps (0/5/0 over seeds) vs Dreamer **99.3%** @330k. Full machinery, one variable, 6× the budget (E13) |
 | 2. Sample efficiency | ✅ samples / ❌ **hours** | @326k: Dreamer 91%, PPO 1.6% (14 seeds). But PPO hits ≥90% in **0.94 h** (laptop CPU) vs **27.4 h** (dedicated GPU) → **29× faster in wall-clock**. Break-even 76 ms/env-step; this sim is 2.4 ms, a real 30 Hz drone 33 ms (E14) |
 | 3. Deployment footprint | ❌ reversed | Dreamer flies 4.48M params @1.44 ms/step; PPO 70.7k @0.18 ms → **63× smaller** (E9b) |
-| 4. Observation robustness | ⚠️ **real but narrow** | Evasive: null. 100 ms latency: null. Noise: null to σ=4 (PPO nominally *ahead*, 93.2% vs 89.5%). At σ=8 (6.7× catch radius) Dreamer **40.0%** vs PPO **15.8%** — seed-replicated (37/43 vs 11/23/19/10/16) with a measured mechanism: Dreamer's control effort is *invariant* to σ (0.90→0.97→0.99), PPO's inflates **×17** (0.10→1.35→1.68) — **fig 2C**. But the ceiling is held by a one-scalar EMA on a hand-written controller at **93%**, so the advantage is 2.4× noise reduction against that filter's free 4.4× (E12, E12c) |
+| 4. Observation robustness | ⚠️ **real but narrow: ×1.2** | Evasive: null. 100 ms latency: null. Noise: now a **10-point curve**, σ=0…10 m. The curves cross at σ≈5.5 and Dreamer stays above PPO at every larger σ with non-overlapping per-run ranges at 5 of 7 (σ=8: **40.0%** vs **15.8%**; σ=10: 16.5% vs 4.0%). Honest magnitude is the *horizontal* shift, not the ratio off a cliff: **σ₅₀ = 7.20 m vs 5.89 m → ×1.2**. Mechanism measured — Dreamer's control effort is flat across a 10× noise sweep (0.88→0.92), PPO's inflates ×17 from its clean baseline (**fig 2C**). Ceiling: a one-scalar EMA on a hand-written controller still captures **79% at σ=10** (E12, E12c, E12e, **E12f**) |
 
 **The one-sentence result.** On a task both methods solve, the world model's only *decisive*
 advantage is that it does not need a hand-engineered reward — and that advantage is large (~58× at
@@ -27,8 +27,15 @@ extreme noise and is beaten there by a one-line filter. Everything else ties or 
 
 **The one-sentence weakness, which we should say before the supervisor does.** PPO's side of every
 row above is 5–14 seeds; DreamerV3's side is **2 checkpoints from a single run**. Until that is
-3 seeds, the headline number has no error bar. *(Unblocked 26 Nov: seeds 11 and 12 are training on
-vast.ai; n=3 lands before the meeting.)*
+3 seeds, the headline number has no error bar. *(Status 27 Nov: it will **not** close before the
+meeting. Seeds 11 and 12 were launched on vast.ai on 26 Nov and both died at startup on
+`NotImplementedError: Gradient clipping is not implemented for optimizers handling the unscaling` —
+torch ≥2.x marks Adam as AMP-aware, so Lightning refuses `clip_gradients` under fp16, and sheeprl
+clips every optimizer. Infrastructure, not science: the same config trained fine in September on an
+older torch. Fixed by forcing `fabric.precision=bf16-mixed`, which needs no GradScaler
+(`scripts/train_dreamer.py::_dedupe_overrides`, since `deploy/train_remote.sh` hardcodes
+`16-mixed`). Remaining credit is **$2.84** against ~$4 per 400k-step seed, so n=3 is a credit
+question, not an engineering one. Present it as the one open hole with a named fix and a price.)*
 
 ### Why the negative rows are negative — a mechanism, not an excuse
 
@@ -64,17 +71,19 @@ hypothesis with a test attached.
 | E11 independent verification, 200 fresh seeds | done |
 | E12 robustness: retraction + 3 nulls + 1 survivor | done |
 | E12c EMA mechanism probe (kills the survivor) | **done** — full α-ladder, 5 cells, matches √(α/(2−α)) |
+| E12e control-effort invariance (the mechanism behind the survivor) | **done** — 10-point sweep, Dreamer flat 0.88→0.92, PPO ×17 |
+| **E12f noise dose–response at σ=5,6,7,9,10** | **done** — 45 cells. Branch (a) PLATEAU confirmed; σ₅₀ = 7.20 m vs 5.89 m = **×1.2** |
 | E13 unmodified reward, deconfounded, 3 seeds @2M | done |
 | E14 three-axis sample efficiency + break-even | done |
 | **Figures 1–3** (`scripts/analysis/meeting_figures.py`) | **done** — reward specification, robustness + EMA law, equal parameter count |
-| E12d memory controls: PPO+frame-stack(4), PPO+LSTM, 2 seeds each | training, ETA ~3 h |
-| E15 reward-sparsity ladder, PPO side (shaping ×0.3/0.1/0.03) | training, stage 1 ETA ~3 h |
-| E16 PPO on the unmodified reward **at DreamerV3's 9.83M params** | training, ETA ~5 h |
-| **3 DreamerV3 replication seeds** | **running** — seeds 11+12 on vast.ai, ETA ~21 h |
+| E12d memory controls: PPO+frame-stack(4), PPO+LSTM, 2 seeds each | **trained** (1.5M, 4 runs); noise evals 9/12 cells in |
+| E15 reward-sparsity ladder, PPO side (shaping ×0.3/0.1/0.03) | **stage 1 done** (n=1): 69% / 16% / 2% — knee between ×0.3 and ×0.1. Stage 2 (seeds 2–3) ETA ~8 h |
+| E16 PPO on the unmodified reward **at DreamerV3's 9.83M params** | **done** — **0.0%** @2M. Inside the precommitted 0–10% band, so no extra seeds |
+| **3 DreamerV3 replication seeds** | ❌ **will not land before the meeting** — see the weakness note in §1. Both 26 Nov launches died at startup (fp16 + grad-clip); fix verified, blocked on ~$8 of credit |
 
-Nothing is blocked any more. The credit margin is thin (~$4.65 against ~$3.72 of planned spend),
-so checkpoints are pulled periodically; a $25 top-up removes the risk and is needed for Tier 2
-regardless.
+Only one item is blocked, and it is blocked on credit rather than on engineering. The remaining
+balance is **$2.84**; a 400k-step DreamerV3-S seed costs ~$2.5–4 at the ~$0.09/h boxes currently
+available, so n=3 needs roughly a $25 top-up — which Tier 2 needs regardless.
 
 ---
 

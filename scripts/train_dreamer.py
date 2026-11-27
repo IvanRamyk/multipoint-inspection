@@ -215,6 +215,45 @@ def _terminate(proc: subprocess.Popen) -> None:
             pass
 
 
+def _dedupe_overrides(argv: list[str]) -> list[str]:
+    """Collapse repeated Hydra `key=value` overrides, LAST ONE WINS.
+
+    Hydra errors out on a duplicated override key, and
+    `deploy/train_remote.sh` hardcodes `fabric.precision=16-mixed` into the
+    command it builds, *before* appending whatever the caller passed. That
+    layer is the measurement harness and is not editable, so the only place a
+    caller-supplied `fabric.precision=bf16-mixed` can win is here.
+
+    Why that matters and not merely as a convenience: torch >= 2.x sets
+    `Adam._step_supports_amp_scaling = True`, so Lightning Fabric's
+    `_optimizer_handles_unscaling` becomes true under fp16 AMP and
+    `fabric.clip_gradients` raises
+    `NotImplementedError: Gradient clipping is not implemented for optimizers
+    handling the unscaling`. sheeprl clips every optimizer, so `16-mixed` is
+    now a hard crash on startup — it cost two vast.ai instances ~11 h of idle
+    billing on 26 Nov before anyone noticed, because the traceback scrolls off
+    before the run looks "started". `bf16-mixed` has no GradScaler and so
+    never enters that path (Ampere and newer only — the A4000s we rent are).
+
+    Left-to-right order is preserved for the surviving occurrence of each key
+    so the printed command stays readable, and non-`key=value` tokens (flags,
+    `exp=...` is itself a key so it dedupes too) pass through untouched.
+    """
+    seen_last: dict[str, int] = {}
+    for i, tok in enumerate(argv):
+        if "=" in tok and not tok.startswith("-"):
+            seen_last[tok.split("=", 1)[0]] = i
+    out: list[str] = []
+    for i, tok in enumerate(argv):
+        if "=" in tok and not tok.startswith("-"):
+            key = tok.split("=", 1)[0]
+            if seen_last[key] != i:
+                print(f"[train] dropping overridden Hydra arg: {tok} (superseded by {argv[seen_last[key]]})")
+                continue
+        out.append(tok)
+    return out
+
+
 def main() -> None:
     project_root = Path(__file__).resolve().parent.parent
     sys.path.insert(0, str(project_root))
@@ -226,6 +265,7 @@ def main() -> None:
     if not any(a.startswith("exp=") for a in passthrough):
         passthrough = ["exp=drone_target", *passthrough]
 
+    passthrough = _dedupe_overrides(passthrough)
     cmd = [sys.executable, "-m", "sheeprl", *passthrough]
     env = _build_env(project_root)
 

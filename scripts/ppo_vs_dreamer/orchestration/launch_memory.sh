@@ -108,5 +108,57 @@ case "${1:-}" in
     echo "--- live evals ---"
     grep -h "^\[eval\] env_steps" "$R"/*/s*.log 2>/dev/null | tail -8
     ;;
-  *) echo "usage: $0 {fs4|lstm} <seed> [seed...] | status"; exit 2 ;;
+  # E12d READ-OUT. Both arms finished 1.5M on 26-27 Nov. This evaluates them
+  # on exactly the cells every other arm in the noise sweep was measured on:
+  # seed base 777000, 100 episodes, Gaussian noise on target_pos only.
+  #
+  # sigma=0 IS NOT PADDING -- it is the parity guard described in the header.
+  # The in-loop eval shares the training process's wrapper stack; this one
+  # rebuilds it from the run's own config.yaml (frame_stack / recurrent /
+  # VecNormalize are all read back by eval_common.load_ppo_policy). If the two
+  # disagree on the CLEAN task the wrapper replay is wrong and every noise cell
+  # below is void. Do not read a sigma>0 number before checking it.
+  #
+  # Reference rows already measured (mean over runs, same 100 episodes):
+  #   sigma        4       8
+  #   PPO-MLP    93.2%   15.8%    memoryless, 5 seeds
+  #   Dreamer    89.5%   40.0%    2 checkpoints
+  #   EMA(0.1)   99.0%   93.0%    one scalar of state, no learning
+  #
+  # PRECOMMITTED READING. The question is whether DreamerV3's noise tolerance
+  # needs a WORLD MODEL or merely needs MEMORY -- cheap memory being exactly
+  # what these two arms add to PPO and nothing else.
+  #   fs4/lstm near PPO-MLP  -> memory is not the mechanism; the Dreamer gap
+  #       survives its sharpest control.
+  #   fs4/lstm near Dreamer  -> the gap is memory, not model-based RL. Claim 4
+  #       loses its last method-level reading and the honest sentence becomes
+  #       "any recurrent policy does this".
+  #   fs4/lstm BEAT Dreamer  -> report it; the world model would then be the
+  #       more expensive way to buy the same property.
+  # Judge on each arm's drop against its OWN sigma=0 cell, never on absolutes:
+  # neither arm matches PPO-MLP's 97.6% clean, so absolute rows would compare
+  # noise tolerance and control quality at the same time.
+  noise)
+    POOL=3
+    for arm in fs4 lstm; do
+      for s in 1 2; do
+        ck="$R/$arm/ppo/$s/checkpoints/best.zip"
+        [ -f "$ck" ] || { echo "MISSING $arm/$s -- no best.zip"; continue; }
+        for sigma in 0.0 4.0 8.0; do
+          out="results/ppo_vs_dreamer/robust2/${arm}-s${s}_tp${sigma}"
+          [ -f "$out/eval.csv" ] && { echo "SKIP ${arm}-s${s}@$sigma"; continue; }
+          while [ "$(jobs -rp | wc -l)" -ge "$POOL" ]; do sleep 5; done
+          mkdir -p "$out"
+          ( OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 ./venv/bin/python scripts/eval.py \
+              --checkpoint "$ck" --algo ppo --episodes 100 --seed-base 777000 \
+              --out-dir "$out" --obs-noise-std "$sigma" --obs-noise-dims target_pos \
+              > "$out/run.log" 2>&1
+            echo "done ${arm}-s${s}@$sigma cap=$(tail -1 "$out/eval.csv" 2>/dev/null | cut -d, -f4)" ) &
+        done
+      done
+    done
+    wait
+    echo "=== E12d noise cells done ==="
+    ;;
+  *) echo "usage: $0 {fs4|lstm} <seed> [seed...] | status | noise"; exit 2 ;;
 esac

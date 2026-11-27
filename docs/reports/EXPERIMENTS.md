@@ -1322,6 +1322,92 @@ when there is no channel to filter, that is the positive result this campaign ha
 
 ---
 
+## E12f — the full noise dose–response: the σ=8 win is a tail, and it is worth ×1.2, not ×2.5
+
+**Question.** E12/E12e rest the entire robustness claim on **two** sampled noise levels, and they
+disagree: at σ=4 PPO is nominally ahead (93.2% vs 89.5%), at σ=8 DreamerV3 wins 40.0% vs 15.8%.
+Two points cannot distinguish two very different papers. **(a) PLATEAU/TAIL** — the curves cross
+somewhere in 4–8 and DreamerV3 stays above PPO for every larger σ, in which case claim 4 is a
+*curve* and quantifiable as a noise-tolerance ratio. **(b) SPIKE** — σ=8 happens to sit in a narrow
+window where Dreamer is degraded-but-alive and PPO is dead, both ≈0 by σ=9–10, in which case the
+"gentler tail" is an artefact of where I sampled. The reading rules for both branches were written
+into `scripts/ppo_vs_dreamer/orchestration/launch_noise_fill.sh` **before any cell ran**.
+
+**Setup.** σ ∈ {5, 6, 7, 9, 10} × the same 9 arms as the σ=4/8 wave (5 E11-verified PPO
+checkpoints, 2 DreamerV3 checkpoints, scripted pursuit, scripted+EMA(α=0.1)) = 45 evals,
+100 episodes each, all on seed base 777000 so every cell is the *same* 100 episodes. Noise is
+Gaussian on the observed target position only (`--obs-noise-dims target_pos`); reward and the catch
+test always use the true state. CPU-only, worker pool of 3, one torch thread per eval, so the
+concurrent PPO trainings' wall-clock numbers (E14) stay uncorrupted.
+
+**Result — capture rate (%), mean over an arm's runs.**
+
+| σ (m) | 0 | 1 | 2 | 4 | 5 | 6 | 7 | 8 | 9 | 10 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| scripted pursuit | 100 | 100 | 98 | 10 | 2 | 2 | 1 | 0 | 0 | 0 |
+| scripted + EMA(α=0.1) | 100 | 100 | 99 | 99 | 98 | 98 | 93 | **93** | 81 | **79** |
+| PPO, 5 seeds | 100 | 100 | 100 | 93.2 | 73.2 | 47.0 | 25.6 | 15.8 | 7.2 | 4.0 |
+| DreamerV3-S, 2 ckpts | 98 | 99 | 97 | 89.5 | 74.0 | 63.0 | 52.5 | 40.0 | 27.0 | 16.5 |
+
+Per-run spreads at the decisive σ (PPO *max* vs Dreamer *min*, so the comparison is adversarial to
+my own hypothesis): σ=5 **87 vs 70 — overlap**; σ=6 **59 vs 61 — disjoint**; σ=7 35 vs 48;
+σ=8 23 vs 37; σ=9 13 vs 18; σ=10 5 vs 14 — **disjoint at 5 of the 7 σ > 4**, against a
+precommitted threshold of ≥3.
+
+**Verdict on the branch: (a) PLATEAU.** The curves cross between σ=5 and σ=6 and DreamerV3 stays
+above PPO at every larger σ, with non-overlapping per-run ranges throughout. σ=8 was not a lucky
+window, and the tail does not collapse to a shared zero: at σ=10 Dreamer still captures 16.5% where
+PPO captures 4.0%.
+
+**But the honest summary statistic deflates the result by half an order of magnitude.** A capture
+*ratio* at a single σ is meaningless wherever the curve is steep, which is exactly where σ=8 sits —
+so report the **horizontal** shift instead. σ₅₀, the noise level at which an arm first drops below
+50% capture (linear interpolation between measured cells):
+
+| arm | σ₅₀ (m) | in catch radii (1.2 m) |
+|---|---|---|
+| scripted pursuit | 3.09 | 2.6× |
+| **PPO** | **5.89** | 4.9× |
+| **DreamerV3-S** | **7.20** | 6.0× |
+| scripted + EMA(α=0.1) | off-scale (79% at σ=10) | > 8.3× |
+
+**DreamerV3 tolerates ×1.2 the observation noise PPO does** — not ×2.5. The ×2.5 at σ=8 and the
+×4.1 at σ=10 are both artefacts of reading a ratio off a cliff. ×1.2 is the number that goes in the
+abstract, and the EMA line is still above all of it.
+
+**Reading.**
+
+1. **Claim 4 is a real, monotone, seed-replicated curve** — and it is small. Both facts are now
+   measured rather than inferred from two points, which is the whole purpose of the experiment.
+2. **The mechanism result (E12e) gets stronger, not weaker, and for free.** These cells also carry
+   `mean_action_change_mean`, turning the invariance claim into a 10-point sweep: DreamerV3
+   0.88 → 0.92 (σ=1 → 10, i.e. **flat across a 10× noise sweep**), PPO 0.58 → 1.75 (**×3.0** over
+   the same range, ×17 counting from its σ=0 baseline of 0.10), scripted 0.40 → 0.83, EMA
+   0.04 → 0.20. One nuance that must be stated: at σ=1 PPO is *smoother* than Dreamer (0.58 vs
+   0.88). So the defensible sentence is "**Dreamer's control effort does not depend on the
+   observation noise**" — a constant — and *not* "Dreamer is smoother".
+3. **The σ=4 "PPO ahead" cell survives and is not noise-floor** (93.2% vs 89.5%, ranges 85–98 vs
+   89–90, overlapping). Below the crossover the extra machinery costs a little; above it, it pays.
+   Saying so is cheaper than defending a claim that starts at σ=0.
+4. **The ceiling is unchanged and still embarrassing for the learned arms.** At σ=10 — where both
+   learned policies are essentially dead — one scalar of EMA state on a hand-written controller
+   captures 79%. The world model buys ×1.2 of a thing a first-order filter buys ×≥1.4 of, for free.
+
+**Verdict.** Claim 4 stays **real but narrow**, with the magnitude restated honestly: a 1.2× shift
+in σ₅₀ and a measured mechanism, under a ceiling held by a one-line filter. It is fig 2A/2C, and
+the sentence it earns is *"the world model degrades more gracefully under observation noise, by
+about 20% in tolerated σ, by rediscovering a low-pass filter internally."* The forward-looking
+consequence is the same as E12e's: the EMA only wins because the noise sits on an explicit
+target-position channel, which ROADMAP §3.2 removes.
+
+**Artifacts.** `results/ppo_vs_dreamer/robust2/{arm}_tp{σ}/eval.csv`, 45 new cells +
+the 36 from E12/E12c/E12e. Launcher:
+`scripts/ppo_vs_dreamer/orchestration/launch_noise_fill.sh run`. Figure:
+`scripts/analysis/meeting_figures.py::figure2` → `results/figures/fig2_observation_robustness.*`
+(panel A is this curve with per-seed min–max bands and σ₅₀ ticks; panel C is E12e).
+
+---
+
 ## E13 — is "DreamerV3 is more reward-robust" the last surviving E6 artifact? (it is not)
 
 **Question.** After E8–E11 dissolved every other E6 ceiling, two DreamerV3 advantages were left:
