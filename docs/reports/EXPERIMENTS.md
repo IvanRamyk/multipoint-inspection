@@ -34,6 +34,7 @@ pursuit law is hand-coded. A scripted lead-pursuit controller is the reference b
 | E12f | Noise dose-response, σ=0…10 | Nov 27 | primitive_drone ~45 cm | state-only | 1.2 m | ~2 m/s | 4 arms × 10 σ, 45 cells | σ₅₀: scripted 3.09, PPO 5.89, Dreamer 7.20 | **branch (a), plateau.** The σ=8 ratio (2.5×) is a steep-curve artifact; the honest effect is a **×1.2 horizontal shift**, per-run-disjoint at 5 of 7 σ levels |
 | E13 | **Unmodified reward, deconfounded** | Nov 2026 | primitive_drone ~45 cm | state-only | 1.2 m | ~2 m/s | PPO-MLP 141k | **1.7%** (3 seeds @2M; 0/5/0) | **DreamerV3's one decisive win.** Full machinery, 6× the budget, one variable — PPO does not learn it; Dreamer gets 99.3% @330k |
 | E14 | Sample efficiency: samples, hours, break-even | Nov 2026 | primitive_drone ~45 cm | state-only | 1.2 m | ~2 m/s | PPO 141k vs S | @326k: Dreamer 91% / PPO 1.6% (14 seeds) | Dreamer wins **samples**; PPO wins **wall-clock 29×**. Break-even 76 ms/env-step — the real drone is 33 ms |
+| E15 | **Reward-sparsity ladder (the surviving claim as a curve)** | Nov 27 | primitive_drone ~45 cm | state-only | 1.2 m | ~2 m/s | PPO-MLP 141k, 3 seeds × 3 levels | f=1/0.3/0.1/0.03/0 → **97.8 / 75.7 / 24.7 / 7.3 / 1.7%** | **claim 1 confirmed and quantified.** Monotone over 5 levels, knee at f≈0.2; PPO needs ≳30% of the shaping to stay within 20 points, Dreamer needs none |
 | E16 | PPO at 9.83M params on the unmodified reward | Nov 27 | primitive_drone ~45 cm | state-only | 1.2 m | ~2 m/s | PPO 9.83M | **0.0%** @2M (67% crash) | the capacity null holds on the *second* axis too: matching DreamerV3's parameter count does not recover E13 |
 
 **Arc of best success:** 2% (original cf2x vision task) → 70% (curriculum) → *(reframe: loiter vs
@@ -55,7 +56,7 @@ out what, if anything, the world model buys. Two hold up, two do not:
 
 | Claim | Status | The number |
 |---|---|---|
-| **1. Reward specification** | ✅ **holds, decisively** | Remove the two hand-written shaping terms and PPO gets **1.7%** at 2M steps with full machinery (E13); DreamerV3 gets **99.3%** at 330k from the same reward. One variable, ~58× gap, 6× the budget. |
+| **1. Reward specification** | ✅ **holds, decisively — and it is now a dose-response curve** | Remove the two hand-written shaping terms and PPO gets **1.7%** at 2M steps with full machinery (E13); DreamerV3 gets **99.3%** at 330k from the same reward. One variable, ~58× gap, 6× the budget. Scaling those terms jointly by f traces the whole interval at n=3: **97.8 / 75.7 / 24.7 / 7.3 / 1.7%** at f = 1 / 0.3 / 0.1 / 0.03 / 0, knee at f≈0.2 (E15). PPO needs ≳30% of the shaping to stay within 20 points of a world model that needs none of it. |
 | **2. Sample efficiency** | ✅ holds on samples, ❌ **reverses on wall-clock** | At DreamerV3's 326k stable-solve budget: Dreamer **91%**, PPO **1.6%** (14 seeds). But PPO reaches ≥90% in **0.94 h** on a laptop CPU vs DreamerV3's **27.4 h** on a dedicated GPU — **29× faster in hours**. Break-even is 76 ms per env-step; this sim is 2.4 ms and a real 30 Hz drone is 33 ms, so both are on PPO's side (E14). |
 | **3. Deployment footprint** | ❌ reversed | DreamerV3 flies 4.48M of its 9.7M params at 1.44 ms/step; PPO flies 70.7k at 0.18 ms — **63×** smaller. A 30 Hz tick is 33 ms, so neither is hardware-bound (E9b). |
 | **4. Observation robustness** | ❌ **null as a *world-model* claim** — the effect is real, the explanation is not | Evasive target: null. 100 ms latency: null. Position noise: null to σ=4 (3.3× the catch radius; PPO 93.2% vs 89.5%). Beyond that DreamerV3 really does degrade more gently, but the full dose-response prices it at a **×1.2 horizontal shift** (σ₅₀ 7.20 vs PPO's 5.89), not the ×2.5 the σ=8 ratio suggests (E12f). And it is not the world model doing it: a one-scalar **EMA** on the hand-written controller holds 79% at σ=10, and **PPO + an LSTM on the identical budget holds 84.5% where DreamerV3 holds 16.5%** — retaining 96% of its own clean score against Dreamer's 17% (E12d). Noise tolerance tracks *temporal state*, which PPO can buy for one flag. The original "PPO collapses, DreamerV3 is immune" result was **retracted** separately: a VecNormalize artifact on my side, biased in favour of the hypothesis I was testing. |
@@ -76,12 +77,19 @@ which is the campaign's main methodological finding, and which points at exactly
 experiment: **partial observability** (ROADMAP §3.2), the only regime left where there is a hidden
 variable for a learned latent state to infer.
 
-**Open as of the meeting:** (a) **3 DreamerV3 replication seeds** — its side of every table above
-rests on 2 checkpoints from a single run, against PPO's 5–14 seeds. Two attempts died at startup on
-an fp16/grad-clip incompatibility; the fix (`bf16-mixed`) is verified on GPU (E17/`drmseed-bf16smoke`)
-and the relaunch is blocked only on vast.ai credit. (b) **E15**, the reward-sparsity ladder that
-turns E13's single point into a curve — stage 1 (n=1) gives f=1.0 97.6% / 0.3 69% / 0.1 16% /
-0.03 2% / 0 1.7%, with the knee between 0.3 and 0.1; stage 2 (seeds 2–3) is mid-run.
+**The surviving claim is now a curve, not a binary.** E15 finished at n=3 per level: scaling PPO's
+two hand-written reward terms jointly by f gives **97.8% → 75.7% → 24.7% → 7.3% → 1.7%** at
+f = 1.0 / 0.3 / 0.1 / 0.03 / 0, against DreamerV3's 99.3% at f=0 on 6× fewer samples. The knee sits
+between f=0.3 and f=0.1, and below it the failure mode changes kind — mean closest approach jumps
+from 1.8 m to ~9–11 m and a quarter of episodes end in a crash. So the one-line result is
+quantitative: **PPO needs ≳30% of the shaping to stay within ~20 points, and loses the task below
+~10%, where DreamerV3 needs none of it.**
+
+**Open as of the meeting:** **3 DreamerV3 replication seeds.** Its side of every table above rests
+on 2 checkpoints from a single run, against PPO's 3–14 seeds per arm. Two attempts died at startup
+on an fp16/grad-clip incompatibility; the fix (`bf16-mixed`) is verified on GPU
+(E17/`drmseed-bf16smoke`) and the relaunch is blocked only on vast.ai credit. This is the campaign's
+largest outstanding hole and it is a credit problem, not a design problem.
 
 ---
 
@@ -1809,6 +1817,60 @@ only committed `metrics/eval.csv` files and the TB event files already on disk).
     only after the obvious alternative explanation has been checked against an existing arm. Both
     are cheap. The 100% that triggered this was real, reproducible (E11 confirms 100% on 200 fresh
     seeds), and still did not mean what I said it meant.
+
+## E15 — the reward-sparsity ladder: the surviving claim as a curve, not a binary
+
+**Question.** E13 is one point against another: on the unmodified reward PPO gets 1.7% and
+DreamerV3 99.3%. That supports "DreamerV3 needs no reward engineering" but says nothing about *how
+much* engineering PPO needs — and the quantitative version ("DreamerV3 tolerates N× sparser reward
+at equal performance") is the publishable object. So scale the two hand-written reward terms
+*jointly* by a factor f and measure PPO across the interval whose endpoints are already known.
+
+**Setup.** `launch_sparsity.sh`. One knob: `--closing-speed-coef` and `--proximity-coef` scaled
+together, so the axis stays one-dimensional and the ends reproduce existing arms —
+f=1.0 is `purev3` (cs 1.0 / prox 200), f=0 is `purereward`/E13 (0 / 0). Everything else is
+byte-identical to `launch_purev3.sh`; budget 2M steps per seed, matching E13 and E6, so no cell can
+be dismissed as under-compute. **3 seeds per level, reported as the cross-seed mean of the FINAL
+eval** (100 episodes) — never a peak, never the best seed. Levels f=0.3 / 0.1 / 0.03 are new; the
+endpoints are quoted from their own arms (5 and 3 seeds).
+
+**Result.**
+
+| f | closing-speed / proximity | capture (mean of final) | per-seed | crash | timeout | mean min-distance |
+|---|---|---|---|---|---|---|
+| 1.00 | 1.0 / 200 | **97.8%** (4 seeds) | 99, 95, 97, 100 | 0% | 2% | 5.2 m |
+| 0.30 | 0.3 / 60 | **75.7%** | 69, 67, 91 | 0% | 24% | 1.8 m |
+| 0.10 | 0.1 / 20 | **24.7%** | 16, 44, 14 | 28% | 47% | 9.1 m |
+| 0.03 | 0.03 / 6 | **7.3%** | 2, 19, 1 | 22% | 71% | 10.7 m |
+| 0.00 | 0 / 0 | **1.7%** (3 seeds) | 0, 5, 0 | 45% | 53% | 20.8 m |
+| — | DreamerV3-S, f=0 | **99.3%** @330k steps | — | 0% | — | — |
+
+The f=1.00 row is `rep1_purev3`'s own in-loop final eval over the **4 seeds that finished the 1.5M
+budget** (s1 stopped at 1.21M on 82% — the budget artefact of lesson 10 — and is excluded rather
+than averaged in), so it is measured the same way as every row below it. The independently verified
+number for the same recipe is 97.6% ± 4.8% on 200 fresh seeds (E11); the two agree to 0.2 points.
+Its 5.2 m mean min-distance is an artefact of one seed whose rare misses are far misses, not a
+weaker approach — at 97–100% capture the miss statistics are three or four episodes.
+
+Monotone over five levels, with the knee between f=0.3 and f=0.1: a **3.3× reduction in shaping
+weight costs 22 points, the next 3× costs 51**. Below the knee the failure mode changes character
+too — at f≥0.3 the misses are timeouts at 1.8 m mean closest approach (the policy is *there* and
+mistimes the last metre), while at f≤0.1 mean closest approach jumps to ~9–11 m and a quarter of
+episodes end in a crash: the agent is no longer solving the task at all.
+
+**Verdict.** ✅ The claim survives and is now quantitative. **PPO needs ≳30% of the hand-written
+reward to stay within ~20 points of DreamerV3, and loses the task entirely below ~10%, while
+DreamerV3 scores 99.3% at f=0 on 6× fewer samples.** Phrased as the campaign's spine: *on this
+task the world model buys reward-specification tolerance of at least an order of magnitude* —
+f=0.03 is a 33× weaker shaping signal than PPO's working recipe and still 13× stronger than
+nothing, and PPO is already down to 7.3% there.
+
+**Caveats, both real.** (1) The seed spread is wide and grows as the reward thins (f=0.3 runs
+67–91, f=0.1 runs 14–44), so the *shape* of this curve is solid but no individual level is
+precise to better than ~±12 points at n=3. (2) The DreamerV3 side of the comparison is still 2
+checkpoints from a single run (see E17 / DRM-SEEDS) — this ladder measures PPO's dependence
+carefully and compares it to a Dreamer number that has not been replicated. That asymmetry is the
+campaign's largest outstanding hole, and it is a credit problem, not a design problem.
 
 ## E16 — does the one surviving win survive parameter matching? (the last escape route from E13)
 
