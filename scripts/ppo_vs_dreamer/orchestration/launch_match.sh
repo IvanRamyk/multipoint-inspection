@@ -104,7 +104,36 @@ case "${1:-}" in
       > "$root/s$seed.log" 2>&1 &
     echo "launched match_pol_lrdecay (net_arch=1024,1024, lr decay) seed $seed pid $!"
     ;;
+
+  # The same deconfounding, one rung up in capacity. match_pol_lrdecay (2.14M
+  # params) came back at 96.5% +/- 4% -- i.e. once the LR schedule is fixed and
+  # the spawn curriculum removed, matching Dreamer's POLICY size costs nothing.
+  # match_tot (9.83M, = Dreamer's full trainable footprint) was only ever run on
+  # the confounded recipe and sits at 70%, n=1, so the capacity table has exactly
+  # one hole: "does the largest net also survive the correct recipe?". Identical
+  # to matchlr in every flag except --net-arch, so again only capacity varies.
+  #
+  #   ./launch_match.sh mattotlr 1   &&   ./launch_match.sh mattotlr 2
+  mattotlr)
+    seed="${2:-1}"
+    root="results/ppo_vs_dreamer/cap/match_tot_lrdecay"
+    if [ -f "$root/ppo/$seed/metrics/eval.csv" ]; then
+      echo "SKIP match_tot_lrdecay seed $seed -- artifacts already exist"
+      exit 0
+    fi
+    mkdir -p "$root"
+    nohup ./venv/bin/python scripts/train_ppo.py --seed "$seed" \
+      --num-envs 4 --n-steps 4096 --eval-frac 0.05 --eval-episodes 100 \
+      --checkpoint-frac 0.25 --vecnormalize --closing-speed-coef 1.0 \
+      --proximity-coef 200 --proximity-scale 1.0 --batch-size 512 \
+      --action-repeat 1 --lr-schedule linear --net-arch 2208,2208 \
+      --config-path configs/target/chase_pursuit_big_v3.yaml \
+      --eval-config-path configs/target/chase_pursuit_big_v3.yaml \
+      --total-steps 1500000 --out-root "$root" \
+      > "$root/s$seed.log" 2>&1 &
+    echo "launched match_tot_lrdecay (net_arch=2208,2208, lr decay) seed $seed pid $!"
+    ;;
   *)
-    echo "usage: $0 {seed1|seed2|matchlr [seed]}"; exit 2
+    echo "usage: $0 {seed1|seed2|matchlr [seed]|mattotlr [seed]}"; exit 2
     ;;
 esac
