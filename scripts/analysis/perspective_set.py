@@ -1,0 +1,125 @@
+"""Three images + a bare HTML that stacks them. No titles, no captions.
+
+  1. success rate: PPO (non-recurrent) vs DreamerV3
+  2. steps to solve: PPO vs DreamerV3 (bars)
+  3. catch time vs sensor noise: PPO vs DreamerV3 (lines)
+
+    <venv>/bin/python scripts/analysis/perspective_set.py
+"""
+import base64
+import csv
+import os
+import sys
+
+import numpy as np
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, ROOT)
+from scripts.analysis.presentation import SIGMAS, CELLS, _cell, C_PPO, C_DRM  # noqa: E402
+
+OUT = os.path.join(ROOT, "results", "perspective")
+
+# ---- numbers, all traceable ------------------------------------------------
+PPO_SUCCESS, DRM_SUCCESS = 98, 99          # EXPERIMENTS.md E8 / E6 (non-recurrent PPO)
+PPO_STEPS, DRM_STEPS = 1_031_000, 64_000   # steps to >=90% (perspective_set probe)
+# catch time at sigma=0 from the same-seed head-to-head (catch_speed.py, n=47)
+PPO_TTC0, DRM_TTC0 = 11.2, 19.2
+PPO_TAGS = ["ppo", "ppo-s4", "ppo-lrd-s2", "ppo-lrd-s4"]   # all non-recurrent
+DRM_TAGS = ["drm", "drm-316k"]
+
+
+def _ttc(tag):
+    p = os.path.join(CELLS, tag, "eval.csv")
+    if not os.path.exists(p):
+        return float("nan")
+    rows = list(csv.DictReader(open(p)))
+    try:
+        return float(rows[-1]["time_to_capture_mean"])
+    except (KeyError, ValueError, IndexError):
+        return float("nan")
+
+
+def _style():
+    plt.rcParams.update({"font.size": 14, "axes.spines.top": False,
+                         "axes.spines.right": False, "figure.facecolor": "white",
+                         "savefig.facecolor": "white", "legend.frameon": False})
+
+
+def fig_success():
+    fig, ax = plt.subplots(figsize=(6.0, 5.0))
+    ax.bar(["PPO", "DreamerV3"], [PPO_SUCCESS, DRM_SUCCESS],
+           color=[C_PPO, C_DRM], width=0.6)
+    for i, v in enumerate([PPO_SUCCESS, DRM_SUCCESS]):
+        ax.text(i, v + 1.5, f"{v}%", ha="center", fontsize=16, fontweight="bold")
+    ax.set_ylim(0, 108)
+    ax.set_yticks([0, 25, 50, 75, 100])
+    ax.set_ylabel("success rate (%)")
+    fig.tight_layout()
+    return fig
+
+
+def fig_steps():
+    fig, ax = plt.subplots(figsize=(6.0, 5.0))
+    ax.bar(["PPO", "DreamerV3"], [PPO_STEPS, DRM_STEPS],
+           color=[C_PPO, C_DRM], width=0.6)
+    for i, v in enumerate([PPO_STEPS, DRM_STEPS]):
+        lab = f"{v/1e6:.2f}M" if v >= 1e6 else f"{v/1e3:.0f}k"
+        ax.text(i, v + 0.02 * PPO_STEPS, lab, ha="center", fontsize=16,
+                fontweight="bold")
+    ax.set_ylim(0, PPO_STEPS * 1.15)
+    ax.set_ylabel("steps to solve")
+    fig.tight_layout()
+    return fig
+
+
+def fig_catchtime():
+    xs = [0.0] + [s for s in SIGMAS if s != 0.0]
+    ppo = [PPO_TTC0] + [np.nanmean([_ttc(f"{t}_tp{s}") for t in PPO_TAGS])
+                        for s in SIGMAS if s != 0.0]
+    drm = [DRM_TTC0] + [np.nanmean([_ttc(f"{t}_tp{s}") for t in DRM_TAGS])
+                        for s in SIGMAS if s != 0.0]
+    fig, ax = plt.subplots(figsize=(7.2, 5.0))
+    ax.plot(xs, ppo, "-o", color=C_PPO, lw=2.6, ms=6, label="PPO")
+    ax.plot(xs, drm, "-o", color=C_DRM, lw=2.6, ms=6, label="DreamerV3")
+    ax.set_xlabel("sensor noise (m)")
+    ax.set_ylabel("catch time (s)")
+    ax.set_xticks([0, 2, 4, 6, 8, 10])
+    ax.legend(loc="upper left")
+    ax.grid(alpha=0.2)
+    ax.set_axisbelow(True)
+    fig.tight_layout()
+    return fig
+
+
+def main():
+    _style()
+    os.makedirs(OUT, exist_ok=True)
+    files = []
+    for name, fn in (("1_success.png", fig_success),
+                     ("2_steps.png", fig_steps),
+                     ("3_catchtime.png", fig_catchtime)):
+        f = fn()
+        p = os.path.join(OUT, name)
+        f.savefig(p, dpi=160, bbox_inches="tight")
+        plt.close(f)
+        files.append(p)
+        print("wrote", p)
+
+    imgs = "\n".join(
+        f'<img src="data:image/png;base64,{base64.b64encode(open(p,"rb").read()).decode()}">'
+        for p in files)
+    html = ("<!DOCTYPE html><meta charset=utf-8>"
+            "<style>body{margin:0;background:#fff;text-align:center}"
+            "img{display:block;margin:0 auto;max-width:720px;width:100%}</style>\n"
+            + imgs + "\n")
+    hp = os.path.join(OUT, "index.html")
+    open(hp, "w").write(html)
+    print("wrote", hp)
+
+
+if __name__ == "__main__":
+    main()
