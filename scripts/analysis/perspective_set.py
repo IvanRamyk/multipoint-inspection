@@ -136,10 +136,28 @@ def main():
     imgs = "\n".join(
         f'<img src="data:image/png;base64,{base64.b64encode(open(p,"rb").read()).decode()}">'
         for p in files)
+
+    inp = ["position x", "position y", "position z",
+           "velocity x", "velocity y", "velocity z",
+           "wind x", "wind y", "wind z",
+           "target relative position x", "target relative position y",
+           "target relative position z",
+           "target velocity x", "target velocity y", "target velocity z"]
+    out = ["desired velocity x", "desired velocity y", "desired velocity z"]
+    params = (
+        '<div class="p">'
+        f'<h3>INPUT ({len(inp)})</h3><ol>' + "".join(f"<li>{x}</li>" for x in inp) + "</ol>"
+        f'<h3>OUTPUT ({len(out)})</h3><ol>' + "".join(f"<li>{x}</li>" for x in out) + "</ol>"
+        "</div>")
+
     html = ("<!DOCTYPE html><meta charset=utf-8>"
-            "<style>body{margin:0;background:#fff;text-align:center}"
-            "img{display:block;margin:0 auto;max-width:720px;width:100%}</style>\n"
-            + imgs + "\n")
+            "<style>body{margin:0;background:#fff;text-align:center;"
+            "font-family:-apple-system,Helvetica,Arial,sans-serif}"
+            "img{display:block;margin:0 auto;max-width:720px;width:100%}"
+            ".p{max-width:720px;margin:24px auto;text-align:left}"
+            ".p h3{font-size:15px;color:#444;margin:14px 0 4px}"
+            ".p ol{margin:0;padding-left:22px}.p li{line-height:1.5}</style>\n"
+            + params + "\n" + imgs + "\n")
     hp = os.path.join(OUT, "index.html")
     open(hp, "w").write(html)
     print("wrote", hp)
