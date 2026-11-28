@@ -150,14 +150,21 @@ def main():
         f'<h3>OUTPUT ({len(out)})</h3><ol>' + "".join(f"<li>{x}</li>" for x in out) + "</ol>"
         "</div>")
 
+    # Illustrative clips (relative links; play when opened from results/perspective/).
+    clips = [c for c in ("v1_ppo.mp4", "v2_dreamer.mp4", "v3_noise_ppo_vs_dreamer.mp4")
+             if os.path.exists(os.path.join(OUT, c))]
+    vids = "\n".join(f'<video src="{c}" controls loop muted playsinline></video>'
+                     for c in clips)
+
     html = ("<!DOCTYPE html><meta charset=utf-8>"
             "<style>body{margin:0;background:#fff;text-align:center;"
             "font-family:-apple-system,Helvetica,Arial,sans-serif}"
-            "img{display:block;margin:0 auto;max-width:720px;width:100%}"
+            "img,video{display:block;margin:0 auto;max-width:720px;width:100%}"
+            "video[src*='noise']{max-width:1000px}"
             ".p{max-width:720px;margin:24px auto;text-align:left}"
             ".p h3{font-size:15px;color:#444;margin:14px 0 4px}"
             ".p ol{margin:0;padding-left:22px}.p li{line-height:1.5}</style>\n"
-            + params + "\n" + imgs + "\n")
+            + params + "\n" + imgs + "\n" + vids + "\n")
     hp = os.path.join(OUT, "index.html")
     open(hp, "w").write(html)
     print("wrote", hp)
