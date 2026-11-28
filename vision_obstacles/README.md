@@ -75,10 +75,51 @@ through training) yet ~5% capture — the camera let it avoid pillars, and it us
 that to collapse into passivity rather than to catch. Blind, unable to avoid
 pillars, was forced to keep moving and accidentally learned some chasing.
 
-### Round 2 (collision penalty -150) — the rebalanced, fair test
+### Round 2 (collision penalty -150) — the clean, fair test
 
-_running — softened penalty so catching dominates; both arms 1.5M steps.
-`analyze.py --runs runs_v2 --tag v2` writes the number and the figure._
+FINAL eval, mean over 2 seeds each (`results/vision_vs_blind_v2.png`,
+`results/curves_v2.png`):
+
+| arm | capture | crash | per-seed capture |
+|---|---|---|---|
+| scripted (blind) | 70% | 30% | hand-coded |
+| **blind PPO** | **72%** | 26% | 69% / 74% |
+| **vision PPO** | **5%** | 41% | 2% / 7% |
+
+The softer penalty fixed the **blind** arm: it climbs cleanly to 72%, right on
+the scripted ceiling (curve: 0→26→44→64→72% over 1.5M). So the obstacle task is
+learnable and the reward is now sane.
+
+The **vision** arm (same reward, same recipe, + a 64×64 depth CNN) **never
+leaves the floor** — 0–7% capture across both seeds for the entire 1.5M steps.
+It is not a fluke of the final eval; the whole trajectory is flat.
+
+**Verdict: no prok from PPO on a CPU night.** Adding the depth camera does not
+help — it *prevents* learning. The blind state-only policy already solves the
+task (72%); the vision policy, which must learn a convolutional encoder AND a
+control policy jointly from reward alone, does not get off the ground in 1.5M
+CPU steps. The camera is dead weight for model-free PPO here.
+
+### Why this is still worth knowing (and where it points)
+
+- The **task is sound**: blind proves it is winnable and learnable, and there is
+  a real **26% crash hole** blind cannot close because it cannot see the pillars.
+  That hole is exactly what a working visual policy would fill.
+- PPO failing from pixels is the *expected* model-free weakness: it has no way to
+  learn visual features except through the reward gradient, which is slow. A
+  **world model** (DreamerV3) learns its visual encoder by reconstruction —
+  self-supervised, no reward needed — then plans in latent space. This
+  pixels-plus-sparse-reward regime is the one place the campaign's ROADMAP (§3.2)
+  predicted a world model *should* beat PPO.
+- So this night did not find a second thing to present. What it built is a clean
+  **GPU experiment**: same task, same blind-PPO baseline at 72%, drop in
+  DreamerV3-vision and see whether it closes the crash hole PPO-vision couldn't.
+  That is the honest next step, not a slide for tomorrow.
+
+Not chased further tonight: giving PPO-vision 5–10× more steps, a frame stack, or
+a pretrained encoder might rescue it, but none of that fits a CPU night, and none
+of it changes the headline — model-free PPO does not learn this from pixels
+cheaply.
 
 Reporting rule, same as the campaign: **mean over seeds, never a single best
 run.** DreamerV3 (a world model that could in principle imagine the layout and
