@@ -1,0 +1,48 @@
+# @package _global_
+#
+# DreamerV3-S on the VISION obstacle task: the model-based counterpart to the
+# PPO-vision arm that failed on a CPU night (vision_obstacles/README.md). The
+# bet: DreamerV3 learns its depth encoder by reconstruction (self-supervised,
+# no reward needed), then plans in latent space, so it should learn to use the
+# camera to avoid pillars where model-free PPO could not.
+#
+# Baseline to beat: blind state-only PPO = 72% capture / 26% crash on this exact
+# task (14 pillars, collision -150). The open question is whether DreamerV3-vision
+# closes that 26% crash hole.
+#
+# GPU launch (image-based DreamerV3 is ~1.5 sps on CPU = ~2 days/seed; this is a
+# GPU job). Override at launch:
+#   fabric.accelerator=gpu fabric.precision=bf16-mixed env.num_envs=4
+# bf16-mixed avoids the sheeprl grad-clip-under-fp16 crash (see MEMORY / E-notes).
+
+defaults:
+  - dreamer_v3
+  - override /algo: dreamer_v3_S
+  - override /env: drone_chase_vision_obstacles
+  - override /model_manager: dreamer_v3
+  - _self_
+
+seed: 42
+
+algo:
+  replay_ratio: 1
+  total_steps: 600000          # safety ceiling; DreamerV3 is sample-efficient
+  learning_starts: 1000
+  per_rank_batch_size: 16
+  per_rank_sequence_length: 32
+  cnn_keys:
+    encoder: [depth]
+    decoder: [depth]
+  mlp_keys:
+    encoder: [state]
+    decoder: [state]
+
+env:
+  num_envs: 4
+
+fabric:
+  accelerator: cpu             # override to gpu at launch
+  precision: 32                # override to bf16-mixed on GPU
+
+checkpoint:
+  every: 20000
