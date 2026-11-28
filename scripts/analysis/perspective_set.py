@@ -151,8 +151,13 @@ def main():
         "</div>")
 
     # Illustrative clips (relative links; play when opened from results/perspective/).
-    clips = [c for c in ("v1_ppo.mp4", "v2_dreamer.mp4", "v3_noise_ppo_vs_dreamer.mp4")
-             if os.path.exists(os.path.join(OUT, c))]
+    # Prefer the 3D versions when present, fall back to the 2D top-down.
+    clips = []
+    for base in ("v1_ppo", "v2_dreamer", "v3_noise_ppo_vs_dreamer"):
+        for cand in (f"{base}_3d.mp4", f"{base}.mp4"):
+            if os.path.exists(os.path.join(OUT, cand)):
+                clips.append(cand)
+                break
     vids = "\n".join(f'<video src="{c}" controls loop muted playsinline></video>'
                      for c in clips)
 

@@ -126,9 +126,54 @@ def render(panels, out, fps=30):
     print(f"wrote {path}")
 
 
+def render3d(panels, out, fps=30):
+    reach = EnvConfig.from_yaml(os.path.join(ROOT, CFG)).target_reach_distance
+    k = len(panels)
+    fig = plt.figure(figsize=(6.4 * k, 6.6))
+    axes = [fig.add_subplot(1, k, i + 1, projection="3d") for i in range(k)]
+    dt = 1.0 / 30.0
+    nmax = max(len(p["P"]) for p in panels)
+    stride = max(1, nmax // (fps * 12))
+    lims = []
+    for p in panels:
+        xyz = np.vstack([p["P"], p["T"]])
+        lo, hi = xyz.min(0), xyz.max(0)
+        c = (lo + hi) / 2
+        r = max((hi - lo).max() / 2, 5.0)
+        lims.append((c, r))
+
+    def upd(fi):
+        az = (fi * stride * 0.25) % 360
+        for ax, p, (c, r) in zip(axes, panels, lims):
+            ax.clear()
+            n = len(p["P"]); i = min(fi * stride, n - 1)
+            ax.plot(p["P"][:i + 1, 0], p["P"][:i + 1, 1], p["P"][:i + 1, 2],
+                    color=p["color"], lw=1.8)
+            ax.plot(p["T"][:i + 1, 0], p["T"][:i + 1, 1], p["T"][:i + 1, 2],
+                    color="#d62728", lw=1.0, alpha=0.5)
+            ax.scatter(*p["P"][i], color=p["color"], s=55)
+            ax.scatter(*p["T"][i], color="#d62728", marker="*", s=220)
+            ax.set_xlim(c[0] - r, c[0] + r); ax.set_ylim(c[1] - r, c[1] + r)
+            ax.set_zlim(max(0, c[2] - r), c[2] + r)
+            ax.set_box_aspect((1, 1, 0.6))
+            ax.set_xlabel("x"); ax.set_ylabel("y"); ax.set_zlabel("z")
+            ax.view_init(elev=22, azim=az)
+            d = float(np.linalg.norm(p["P"][i] - p["T"][i]))
+            end = ("  caught" if p["caught"] else "  missed") if i >= n - 2 else ""
+            ax.set_title(f"{p['label']}   t={i*dt:4.1f}s   dist={d:4.1f}m{end}",
+                         fontsize=12, family="monospace")
+
+    anim = FuncAnimation(fig, upd, frames=nmax // stride + 10, interval=1000 / fps)
+    path = os.path.join(OUT, out)
+    anim.save(path, writer="ffmpeg", fps=fps, dpi=100)
+    plt.close(fig)
+    print(f"wrote {path}")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--mode", choices=["single", "dual"], required=True)
+    ap.add_argument("--d3", action="store_true", help="orbiting 3D instead of top-down")
     ap.add_argument("--algo", choices=["ppo", "dreamer"], default="ppo")
     ap.add_argument("--noise", type=float, default=0.0)
     ap.add_argument("--seed0", type=int, default=3000)
@@ -144,7 +189,7 @@ def main():
         env.close()
         col = C_PPO if args.algo == "ppo" else C_DRM
         lab = "PPO" if args.algo == "ppo" else "DreamerV3"
-        render([dict(P=P, T=T, caught=c, color=col, label=lab)], args.out)
+        (render3d if args.d3 else render)([dict(P=P, T=T, caught=c, color=col, label=lab)], args.out)
         print(f"{args.algo} seed {s}: {'caught' if c else 'missed'}")
     else:
         # One env + one policy per algo, reused across candidate seeds.
@@ -174,7 +219,7 @@ def main():
                        color=C_DRM, label="DreamerV3")]
         print(f"dual seed {s}: PPO {'caught' if runs['ppo'][2] else 'missed'}, "
               f"DreamerV3 {'caught' if runs['dreamer'][2] else 'missed'}")
-        render(panels, args.out)
+        (render3d if args.d3 else render)(panels, args.out)
 
 
 if __name__ == "__main__":
