@@ -1,8 +1,9 @@
-"""Three images + a bare HTML that stacks them. No titles, no captions.
+"""Four images + a bare HTML that stacks them. No titles, no captions.
 
-  1. success rate: PPO (non-recurrent) vs DreamerV3
+  1. success rate: PPO (non-recurrent) vs DreamerV3 (bars)
   2. steps to solve: PPO vs DreamerV3 (bars)
-  3. catch time vs sensor noise: PPO vs DreamerV3 (lines)
+  3. success rate vs sensor noise: PPO vs DreamerV3 (lines)
+  4. action change vs sensor noise: PPO vs DreamerV3 (lines)
 
     <venv>/bin/python scripts/analysis/perspective_set.py
 """
@@ -26,19 +27,17 @@ OUT = os.path.join(ROOT, "results", "perspective")
 # ---- numbers, all traceable ------------------------------------------------
 PPO_SUCCESS, DRM_SUCCESS = 98, 99          # EXPERIMENTS.md E8 / E6 (non-recurrent PPO)
 PPO_STEPS, DRM_STEPS = 1_031_000, 64_000   # steps to >=90% (perspective_set probe)
-# catch time at sigma=0 from the same-seed head-to-head (catch_speed.py, n=47)
-PPO_TTC0, DRM_TTC0 = 11.2, 19.2
 PPO_TAGS = ["ppo", "ppo-s4", "ppo-lrd-s2", "ppo-lrd-s4"]   # all non-recurrent
 DRM_TAGS = ["drm", "drm-316k"]
 
 
-def _ttc(tag):
+def _col(tag, col):
     p = os.path.join(CELLS, tag, "eval.csv")
     if not os.path.exists(p):
         return float("nan")
     rows = list(csv.DictReader(open(p)))
     try:
-        return float(rows[-1]["time_to_capture_mean"])
+        return float(rows[-1][col])
     except (KeyError, ValueError, IndexError):
         return float("nan")
 
@@ -76,17 +75,41 @@ def fig_steps():
     return fig
 
 
-def fig_catchtime():
-    xs = [0.0] + [s for s in SIGMAS if s != 0.0]
-    ppo = [PPO_TTC0] + [np.nanmean([_ttc(f"{t}_tp{s}") for t in PPO_TAGS])
-                        for s in SIGMAS if s != 0.0]
-    drm = [DRM_TTC0] + [np.nanmean([_ttc(f"{t}_tp{s}") for t in DRM_TAGS])
-                        for s in SIGMAS if s != 0.0]
+def _noise_series(col, ppo0=None, drm0=None):
+    nz = [s for s in SIGMAS if s != 0.0]
+    ppo = [np.nanmean([_col(f"{t}_tp{s}", col) for t in PPO_TAGS]) for s in nz]
+    drm = [np.nanmean([_col(f"{t}_tp{s}", col) for t in DRM_TAGS]) for s in nz]
+    xs = nz
+    if ppo0 is not None:
+        xs = [0.0] + nz
+        ppo = [ppo0] + ppo
+        drm = [drm0] + drm
+    return xs, ppo, drm
+
+
+def fig_success_noise():
+    xs, ppo, drm = _noise_series("capture_rate", PPO_SUCCESS / 100, DRM_SUCCESS / 100)
+    fig, ax = plt.subplots(figsize=(7.2, 5.0))
+    ax.plot(xs, [100 * v for v in ppo], "-o", color=C_PPO, lw=2.6, ms=6, label="PPO")
+    ax.plot(xs, [100 * v for v in drm], "-o", color=C_DRM, lw=2.6, ms=6, label="DreamerV3")
+    ax.set_xlabel("sensor noise (m)")
+    ax.set_ylabel("success rate (%)")
+    ax.set_xticks([0, 2, 4, 6, 8, 10])
+    ax.set_ylim(-3, 105)
+    ax.legend(loc="lower left")
+    ax.grid(alpha=0.2)
+    ax.set_axisbelow(True)
+    fig.tight_layout()
+    return fig
+
+
+def fig_action_noise():
+    xs, ppo, drm = _noise_series("mean_action_change_mean")
     fig, ax = plt.subplots(figsize=(7.2, 5.0))
     ax.plot(xs, ppo, "-o", color=C_PPO, lw=2.6, ms=6, label="PPO")
     ax.plot(xs, drm, "-o", color=C_DRM, lw=2.6, ms=6, label="DreamerV3")
     ax.set_xlabel("sensor noise (m)")
-    ax.set_ylabel("catch time (s)")
+    ax.set_ylabel("action change")
     ax.set_xticks([0, 2, 4, 6, 8, 10])
     ax.legend(loc="upper left")
     ax.grid(alpha=0.2)
@@ -101,7 +124,8 @@ def main():
     files = []
     for name, fn in (("1_success.png", fig_success),
                      ("2_steps.png", fig_steps),
-                     ("3_catchtime.png", fig_catchtime)):
+                     ("3_success_noise.png", fig_success_noise),
+                     ("4_action_noise.png", fig_action_noise)):
         f = fn()
         p = os.path.join(OUT, name)
         f.savefig(p, dpi=160, bbox_inches="tight")
