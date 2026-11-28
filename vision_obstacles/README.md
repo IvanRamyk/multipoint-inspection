@@ -55,9 +55,30 @@ camera is not learning to avoid pillars on this budget and it is not.
 - `run_overnight.sh` — trains blind×2 + vision×2 seeds, concurrent.
 - `analyze.py` — FINAL eval per seed, mean over seeds, blind vs vision verdict.
 
-## Result (filled in the morning)
+## Result
 
-_pending — `analyze.py` writes the number and `results/vision_vs_blind.png`._
+### Round 1 (collision penalty -1000) — the task collapsed, not a clean test
+
+FINAL eval, mean over 2 seeds each:
+
+| arm | capture | crash | per-seed capture |
+|---|---|---|---|
+| scripted (blind) | 70% | 30% | hand-coded |
+| **blind PPO** | 21% | 49% | 8% / 33% (seed 2 still climbing at the 1.2M cutoff) |
+| **vision PPO** | 7% | 42% | 7% / 8% |
+
+Both arms finished far **below** the scripted 70%, so this is not a verdict on
+vision — it is a broken task. The `-1000` collision penalty makes one crash cost
+~4–7 catches, so the rational policy hovers safely instead of chasing (CLAUDE.md
+gotcha #1). The tell: the **vision** policy has the *lowest* crash rates (20–30%
+through training) yet ~5% capture — the camera let it avoid pillars, and it used
+that to collapse into passivity rather than to catch. Blind, unable to avoid
+pillars, was forced to keep moving and accidentally learned some chasing.
+
+### Round 2 (collision penalty -150) — the rebalanced, fair test
+
+_running — softened penalty so catching dominates; both arms 1.5M steps.
+`analyze.py --runs runs_v2 --tag v2` writes the number and the figure._
 
 Reporting rule, same as the campaign: **mean over seeds, never a single best
 run.** DreamerV3 (a world model that could in principle imagine the layout and

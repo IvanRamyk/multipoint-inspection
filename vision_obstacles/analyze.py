@@ -10,6 +10,7 @@ not.
     <venv>/bin/python vision_obstacles/analyze.py
 """
 
+import argparse
 import csv
 import glob
 import os
@@ -21,7 +22,11 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-RUNS = os.path.join(HERE, "runs")
+_AP = argparse.ArgumentParser()
+_AP.add_argument("--runs", default="runs", help="runs dir under vision_obstacles/")
+_AP.add_argument("--tag", default="", help="suffix for the output png")
+_ARGS, _ = _AP.parse_known_args()
+RUNS = os.path.join(HERE, _ARGS.runs)
 OUT = os.path.join(HERE, "results")
 
 # Blind scripted pursuit on this exact task (14 pillars), measured in
@@ -110,8 +115,9 @@ def main() -> None:
     ax.grid(axis="y", alpha=0.2)
     ax.set_axisbelow(True)
     fig.tight_layout()
-    fig.savefig(os.path.join(OUT, "vision_vs_blind.png"), dpi=150)
-    print(f"\nwrote {os.path.join(OUT, 'vision_vs_blind.png')}")
+    name = f"vision_vs_blind{('_' + _ARGS.tag) if _ARGS.tag else ''}.png"
+    fig.savefig(os.path.join(OUT, name), dpi=150)
+    print(f"\nwrote {os.path.join(OUT, name)}")
 
 
 if __name__ == "__main__":
