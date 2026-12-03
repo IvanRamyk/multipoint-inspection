@@ -1,26 +1,40 @@
 [project]
 name = "drone-inspection-dreamer"
 version = "0.1.0"
-requires-python = ">=3.10"
+requires-python = ">=3.11,<3.12"
 dependencies = [
     "gymnasium>=0.29",
-    "numpy",
+    "numpy>=1.26",
     "matplotlib",
     "pyyaml",
     "pyflyt>=0.29",
+    "pybullet==3.2.7",
+    "setuptools<71",        # lightning-utilities needs pkg_resources from setuptools
 ]
 
 [project.optional-dependencies]
 dreamer = [
-    "sheeprl",
-    "lightning",
+    "sheeprl==0.5.7",
+    "lightning>=2.3,<2.4",
     "tensorboard",
     "torch>=2.4.1,<2.6",
     "torchvision>=0.19,<0.21",
     "imageio[ffmpeg]",
-    "cosysairsim",
 ]
-dev = ["jupyter", "ipykernel"]
+ppo = [
+    "stable-baselines3>=2.0",
+    "sb3-contrib",
+]
+dev = [
+    "jupyter",
+    "ipykernel",
+]
+
+[tool.uv]
+# pybullet 3.2.7 fails to compile on macOS 26 due to a bundled zlib macro
+# conflicting with the SDK's _stdio.h. The patched pre-built wheel in wheels/
+# is used automatically on macOS 26 arm64; other platforms build from PyPI.
+find-links = ["wheels/"]
 
 [tool.setuptools.packages.find]
 include = ["envs*", "eval*"]
