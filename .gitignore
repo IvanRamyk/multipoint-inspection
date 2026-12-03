@@ -44,3 +44,6 @@ experiments/campaigns/**/*.lock
 
 # Warm-start checkpoints banked locally (binary, large).
 /resume_ckpts
+
+# Pre-built wheels (platform-specific binaries, not for version control).
+wheels/
