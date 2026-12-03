@@ -24,6 +24,7 @@
 
 /drone_inspection_dreamer.egg-info
 /.idea
+/.venv
 CLAUDE.md
 .env
 __pycache__/
