@@ -31,6 +31,38 @@ class EnvConfig:
     num_obstacles: int = 5
     obstacle_size_range: Tuple[float, float] = (1.0, 3.0)
 
+    # Obstacle LAYOUT. "uniform" is the original behaviour: cubes scattered
+    # uniformly over the whole dome. That is a no-op on the chase configs,
+    # where the dome is 500 m but the chase happens within ~55 m of the
+    # origin, so a 1-3 m cube essentially never lands anywhere relevant.
+    #
+    # "corridor" places tall pillars in a band alongside the target's own
+    # route. The asymmetry is the point: the target follows that route and
+    # is obstacle-blind (a P-controller to the next waypoint), so pillars
+    # must stay clear of it or the target simply flies into them. The
+    # pursuer cuts corners to intercept, so the same pillars are squarely
+    # in ITS way. Obstacles hinder the chaser without breaking the chased.
+    obstacle_layout: str = "uniform"
+    # Band, in metres, measured from the target's route centreline. The low
+    # value is the target's safety margin, the high value is how far out
+    # pillars still stand a chance of mattering to the pursuer.
+    obstacle_route_band: Tuple[float, float] = (4.0, 12.0)
+    # Keep this clear around the pursuer's spawn so it never starts inside
+    # a pillar (or close enough that its first action is unavoidably fatal).
+    obstacle_spawn_clearance: float = 8.0
+    # How many metres of route, measured as arc length from the target's
+    # START, to populate. The full route is ~1.2 km but the chase is over
+    # long before that: measured with the scripted pursuer, the target covers
+    # a mean of 70 m and a p90 of 152 m before it is caught. Spreading
+    # pillars over the whole loop puts one every ~85 m, which the pursuer
+    # essentially never meets; concentrating them over the stretch that is
+    # actually flown is what makes them an obstacle rather than scenery.
+    obstacle_route_extent: float = 200.0
+    # Pillars, not cubes: a 3 m cube at a 3-8 m flight altitude is trivially
+    # overflown, which makes it decoration. Height is drawn from this range
+    # and the pillar is grounded at z=0, so avoidance has to be horizontal.
+    obstacle_height_range: Tuple[float, float] = (10.0, 22.0)
+
     # Timing
     max_episode_steps: int = 1000
     agent_hz: int = 30
@@ -38,6 +70,11 @@ class EnvConfig:
     # Depth camera
     image_width: int = 64
     image_height: int = 64
+    # Aim the depth camera from the pursuer toward the target's world position
+    # instead of along the (yaw-pinned) body-forward axis. Only meaningful with
+    # observe_depth. This is what makes the camera see pillars in the flight
+    # path: with yaw pinned near 0, body-forward stares at world +x forever.
+    camera_aim_target: bool = False
 
     # Simulator backend: "pyflyt" (PyBullet, default) or "airsim" (Cosys-AirSim,
     # requires Linux/Windows + Unreal Engine 5; not available on macOS).
@@ -147,6 +184,8 @@ class EnvConfig:
         # Convert list values to tuples where needed
         if "base_position" in data and isinstance(data["base_position"], list):
             data["base_position"] = tuple(data["base_position"])
-        if "obstacle_size_range" in data and isinstance(data["obstacle_size_range"], list):
-            data["obstacle_size_range"] = tuple(data["obstacle_size_range"])
+        for key in ("obstacle_size_range", "obstacle_route_band",
+                    "obstacle_height_range"):
+            if key in data and isinstance(data[key], list):
+                data[key] = tuple(data[key])
         return cls(**data)

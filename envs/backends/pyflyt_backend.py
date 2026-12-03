@@ -112,9 +112,15 @@ class PyFlytBackend(SimBackend):
         # Spawn obstacles.
         self._obstacle_ids = []
         for obs in obstacles:
+            # "half_extents" lets a generator ask for a non-cubic box (a tall
+            # pillar). Without it the obstacle stays the original cube, so
+            # every existing config behaves exactly as before.
+            half = obs.get("half_extents")
+            if half is None:
+                half = [obs["size"] / 2.0] * 3
             oid = self._spawn_box(
                 position=obs["position"],
-                half_extents=[obs["size"] / 2.0] * 3,
+                half_extents=list(half),
                 color=[0.5, 0.5, 0.5, 1.0],
             )
             self._obstacle_ids.append(oid)
@@ -142,20 +148,36 @@ class PyFlytBackend(SimBackend):
             )
         )
 
-    def get_depth_image(self) -> np.ndarray:
-        """Return (H, W, 1) float32 depth image in meters."""
+    def get_depth_image(self, aim_point: np.ndarray | None = None) -> np.ndarray:
+        """Return (H, W, 1) float32 depth image in meters.
+
+        If ``aim_point`` is given, the camera looks from the drone toward that
+        world point instead of along the body-forward axis. In mode-6 velocity
+        control the yaw is pinned near 0, so the body-forward camera always
+        stares at world +x regardless of where the drone flies — useless for
+        seeing an obstacle in the flight path. Aiming at the target (whose
+        position the policy already knows) puts any pillar between the drone
+        and the target squarely in frame, which is the point of the camera
+        here. The up vector stays world-up, which is well defined unless the
+        drone looks exactly straight down (it never does: the target altitude
+        floor keeps the bearing near-horizontal).
+        """
         av = self._aviary
         state = av.state(0)
         pos = state[3]  # ground-frame position
         orn_euler = state[1]  # roll, pitch, yaw
 
-        # Compute forward and up vectors from drone orientation.
-        quat = av.getQuaternionFromEuler(orn_euler.tolist())
-        rot = np.array(av.getMatrixFromQuaternion(quat)).reshape(3, 3)
-        forward = rot @ np.array([1.0, 0.0, 0.0])
-        up = rot @ np.array([0.0, 0.0, 1.0])
+        if aim_point is not None:
+            target = np.asarray(aim_point, dtype=np.float64)
+            up = np.array([0.0, 0.0, 1.0])
+        else:
+            # Compute forward and up vectors from drone orientation.
+            quat = av.getQuaternionFromEuler(orn_euler.tolist())
+            rot = np.array(av.getMatrixFromQuaternion(quat)).reshape(3, 3)
+            forward = rot @ np.array([1.0, 0.0, 0.0])
+            up = rot @ np.array([0.0, 0.0, 1.0])
+            target = pos + forward
 
-        target = pos + forward
         view_matrix = list(
             av.computeViewMatrix(
                 cameraEyePosition=pos.tolist(),

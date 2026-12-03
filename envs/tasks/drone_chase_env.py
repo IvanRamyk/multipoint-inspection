@@ -274,7 +274,13 @@ class DroneChaseEnv(gymnasium.Env):
         ).astype(np.float32)
         obs = {"state": state_vec}
         if self.config.observe_depth:
-            obs["depth"] = np.clip(self.backend.get_depth_image(), 0.0, 100.0)
+            # Aim at the TRUE target position (not the noised one) so the
+            # camera geometry is honest; the noise only perturbs the state
+            # channel. With camera_aim_target off this is the old behaviour.
+            aim = target.position if self.config.camera_aim_target else None
+            obs["depth"] = np.clip(
+                self.backend.get_depth_image(aim_point=aim), 0.0, 100.0
+            )
         return obs
 
     def _build_info(self) -> dict[str, Any]:
@@ -292,10 +298,94 @@ class DroneChaseEnv(gymnasium.Env):
         }
 
     def _generate_obstacles(self, rng: np.random.Generator) -> list[dict]:
+        if self.config.obstacle_layout == "corridor":
+            return self._generate_corridor_obstacles(rng)
         obstacles = []
         dome = self.config.flight_dome_size
         lo, hi = self.config.obstacle_size_range
         for _ in range(self.config.num_obstacles):
             pos = rng.uniform(low=[-dome / 2, -dome / 2, 1.0], high=[dome / 2, dome / 2, dome / 2])
             obstacles.append({"position": pos, "size": float(rng.uniform(lo, hi))})
+        return obstacles
+
+    def _route_clearance(self, xy: np.ndarray) -> float:
+        """Horizontal distance from `xy` to the target's route polyline."""
+        wps = self._plan.waypoints
+        best = float("inf")
+        for a, b in zip(wps, np.roll(wps, -1, axis=0)):
+            seg = (b - a)[:2]
+            n2 = float(seg @ seg)
+            if n2 < 1e-9:
+                d = float(np.linalg.norm(xy - a[:2]))
+            else:
+                t = float(np.clip((xy - a[:2]) @ seg / n2, 0.0, 1.0))
+                d = float(np.linalg.norm(xy - (a[:2] + t * seg)))
+            best = min(best, d)
+        return best
+
+    def _generate_corridor_obstacles(self, rng: np.random.Generator) -> list[dict]:
+        """Tall pillars in a band alongside the target's route.
+
+        Placement is deliberately asymmetric. The target is obstacle-blind --
+        it runs a P-controller to its next waypoint and will happily fly
+        through anything in the way -- so every pillar is kept at least
+        `band_lo` metres clear of the WHOLE route, not just the segment it was
+        sampled from (the route loops, so an offset from one segment can land
+        on another). The pursuer gets no such protection: it cuts corners to
+        intercept, which is exactly where the pillars are.
+
+        Pillars are grounded and tall, so they cannot be overflown at the
+        3-8 m chase altitude, and they are the only obstacle shape that will
+        block line-of-sight if occlusion is added later.
+        """
+        cfg = self.config
+        band_lo, band_hi = cfg.obstacle_route_band
+        size_lo, size_hi = cfg.obstacle_size_range
+        h_lo, h_hi = cfg.obstacle_height_range
+        spawn_xy = np.asarray(cfg.base_position, dtype=np.float64)[:2]
+        wps = self._plan.waypoints
+
+        # Sample positions along the route by arc length, so a long leg gets
+        # proportionally more pillars than a short one -- but only over the
+        # opening stretch, which is the part the chase actually flies.
+        segs = [(a, b) for a, b in zip(wps, np.roll(wps, -1, axis=0))]
+        lens = np.array([np.linalg.norm((b - a)[:2]) for a, b in segs], dtype=np.float64)
+        if lens.sum() <= 0:
+            return []
+        keep = int(np.searchsorted(np.cumsum(lens), cfg.obstacle_route_extent) + 1)
+        segs, lens = segs[:keep], lens[:keep]
+        cum = np.cumsum(lens / lens.sum())
+
+        obstacles: list[dict] = []
+        attempts = 0
+        max_attempts = 60 * max(1, cfg.num_obstacles)
+        while len(obstacles) < cfg.num_obstacles and attempts < max_attempts:
+            attempts += 1
+            a, b = segs[int(np.searchsorted(cum, rng.random()))]
+            seg = (b - a)[:2]
+            n = float(np.linalg.norm(seg))
+            if n < 1e-6:
+                continue
+            along = a[:2] + rng.random() * seg
+            normal = np.array([-seg[1], seg[0]]) / n
+            offset = rng.uniform(band_lo, band_hi) * (1.0 if rng.random() < 0.5 else -1.0)
+            xy = along + normal * offset
+
+            half_w = float(rng.uniform(size_lo, size_hi)) / 2.0
+            # Clearances are measured to the pillar's FACE, not its centre, so
+            # a wide pillar is pushed further out than a narrow one.
+            if self._route_clearance(xy) - half_w < band_lo:
+                continue
+            if float(np.linalg.norm(xy - spawn_xy)) - half_w < cfg.obstacle_spawn_clearance:
+                continue
+            if any(float(np.linalg.norm(xy - o["position"][:2]))
+                   < half_w + o["half_extents"][0] + 1.0 for o in obstacles):
+                continue
+
+            height = float(rng.uniform(h_lo, h_hi))
+            obstacles.append({
+                "position": np.array([xy[0], xy[1], height / 2.0], dtype=np.float64),
+                "size": half_w * 2.0,
+                "half_extents": [half_w, half_w, height / 2.0],
+            })
         return obstacles
