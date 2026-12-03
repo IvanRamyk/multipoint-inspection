@@ -112,9 +112,15 @@ class PyFlytBackend(SimBackend):
         # Spawn obstacles.
         self._obstacle_ids = []
         for obs in obstacles:
+            # "half_extents" lets a generator ask for a non-cubic box (a tall
+            # pillar). Without it the obstacle stays the original cube, so
+            # every existing config behaves exactly as before.
+            half = obs.get("half_extents")
+            if half is None:
+                half = [obs["size"] / 2.0] * 3
             oid = self._spawn_box(
                 position=obs["position"],
-                half_extents=[obs["size"] / 2.0] * 3,
+                half_extents=list(half),
                 color=[0.5, 0.5, 0.5, 1.0],
             )
             self._obstacle_ids.append(oid)

@@ -56,8 +56,9 @@ through that lens and they stop being four independent nulls and become one fact
   temporal integration is exactly what recovers it. That is a property of recurrence, not of
   learned dynamics: DreamerV3 pays 9.83M parameters and 27 GPU-hours for it, `--recurrent` costs
   one flag.
-- **Capacity buys nothing** (E9, E16, fig3) because the map from relative position to velocity
-  command is nearly linear: a 141k MLP fits it and a 9.83M one does worse.
+- **Capacity buys nothing** (E9c, E16, fig3) because the map from relative position to velocity
+  command is nearly linear: a 141k MLP fits it and a 70×-wider one neither helps nor hurts
+  (97.2 / 96.5 / 96.0% across 141k / 2.1M / 9.8M, 0% crash throughout).
 
 So the honest headline is not *"world models don't help"* but **"world models don't help when the
 observation is already the answer"** — a sharper claim, and one that names its own next experiment
@@ -79,7 +80,9 @@ hypothesis with a test attached.
 | E14 three-axis sample efficiency + break-even | done |
 | **Figures 1–3** (`scripts/analysis/meeting_figures.py`) | **done** — reward specification, robustness + EMA law, equal parameter count |
 | E12d memory controls: PPO+frame-stack(4), PPO+LSTM, 2 seeds each | **trained** (1.5M, 4 runs); noise evals 9/12 cells in |
-| E15 reward-sparsity ladder, PPO side (shaping ×0.3/0.1/0.03) | **stage 1 done** (n=1): 69% / 16% / 2% — knee between ×0.3 and ×0.1. Stage 2 (seeds 2–3) ETA ~8 h |
+| **E15 reward-sparsity ladder, PPO side** | **done at n=3 per level** — f = 1 / 0.3 / 0.1 / 0.03 / 0 → **97.8 / 75.7 / 24.7 / 7.3 / 1.7%**, monotone, knee at f≈0.2. This closes what was §3.1 below |
+| **E9c capacity sweep, deconfounded** (`net_arch` the only variable) | **done** — 141k **97.2% ±5%** (n=4) / 2.1M **96.5% ±4%** (n=2) / 9.8M **96.0% ±3%** (n=2), 0% crash. 70× range, 1.2 points. Retracts E9's "neutral-to-harmful" |
+| **Presentation set** (5 figures + 2 clips + HTML report) | **done** — `results/presentation/` |
 | E16 PPO on the unmodified reward **at DreamerV3's 9.83M params** | **done** — **0.0%** @2M. Inside the precommitted 0–10% band, so no extra seeds |
 | **3 DreamerV3 replication seeds** | ❌ **will not land before the meeting** — see the weakness note in §1. Both 26 Nov launches died at startup (fp16 + grad-clip); fix verified, blocked on ~$8 of credit |
 
@@ -94,18 +97,20 @@ available, so n=3 needs roughly a $25 top-up — which Tier 2 needs regardless.
 The campaign's current finding is *mostly negative*: on this task, a world model buys you freedom
 from reward engineering and nothing else. That is publishable as a careful negative result, but the
 *ideal* result is a task where the world model's advantage is **structural rather than incidental**.
-Three candidates, in the order I would spend GPU on them:
+Two candidates remain, in the order I would spend GPU on them — the third was the cheapest and is
+now finished.
 
-### 3.1 Turn E13 from a point into a curve — the reward-sparsity ladder (highest value per GPU-hour)
+### 3.1 ✅ CLOSED — the reward-sparsity ladder (was "highest value per GPU-hour")
 
-E13 is currently binary: full shaping → PPO 97.6%, no shaping → PPO 1.7%. The interesting object is
-the **curve between them**: sweep the two shaping coefficients (closing-speed, proximity) over ~4
-levels and measure where each method falls off. That converts the one surviving claim into a
-quantitative statement — *"DreamerV3 tolerates N× sparser reward than PPO at equal final
-performance"* — which is a far stronger thing to defend than a single pair of numbers.
+This proposed turning E13 from a binary into a curve. **E15 did it**, at n=3 per level: scaling the
+two shaping coefficients jointly by f gives **97.8 / 75.7 / 24.7 / 7.3 / 1.7%** at
+f = 1 / 0.3 / 0.1 / 0.03 / 0 — monotone over five levels, knee at f≈0.2. The surviving claim is now
+the quantitative statement this section asked for: **PPO needs ≳30% of the hand-written shaping to
+stay within 20 points of a world model that needs none of it.**
 
-Cost: PPO side is **free** (CPU, ~1 h/seed, already automated); Dreamer side is 4 levels × 3 seeds
-on one GPU. This is the cheapest route to a headline with an axis on it.
+The Dreamer side of the ladder is *not* needed to make that claim: DreamerV3 sits at 99.3% at both
+f=1 and f=0, so the interval it spans is flat by construction and the intermediate levels would buy
+a line between two equal points. Spend the GPU on §3.2 instead.
 
 ### 3.2 Partial observability — the only regime left where the world model *can* win
 
@@ -166,7 +171,7 @@ the three, highest risk, needs the most GPU.
 | Dropped | Why |
 |---|---|
 | Observation-noise robustness as a **world-model claim** | Dropped outright, 27 Nov, by its own control. E12d gives PPO an LSTM on the identical budget and it reaches **84.5% at σ=10 vs DreamerV3's 16.5%** — so whatever noise tolerance exists belongs to *recurrence*, which PPO can have for one flag. What survives is worth keeping and is now a different result: (a) **noise tolerance tracks temporal state** across six arms spanning scripted, filtered, feedforward, frame-stacked, recurrent and model-based; (b) a **methods lesson** — one retraction (a VecNormalize artifact that favoured my own hypothesis), one mechanism published and then demoted by its own control (E12e). It can only become a *world-model* claim under §3.2, where the filterable channel no longer exists |
-| More capacity matching | Settled and null — 15–70× wider PPO nets are neutral-to-harmful (E9), and the 141k net wins |
+| More capacity matching | Settled and null — closed 27 Nov by E9c, which re-ran the sweep with `net_arch` as the only variable: 141k **97.2% ±5%**, 2.1M **96.5% ±4%**, 9.8M **96.0% ±3%**, 0% crash throughout. A 70× parameter range spans 1.2 points, inside every arm's own seed spread. E9's "neutral-to-harmful" reading was the spawn curriculum plus a constant LR, not width |
 | Further PPO tuning | At 97.6% ±4.8% vs 99.3% there is no headroom left to find; additional tuning cannot change any verdict |
 | Additional algorithms (SAC, TD3, …) | Breadth without a new claim. The question is "what does a world model buy", and one strong model-free baseline at parity answers it |
 | AirSim / photorealistic validation (phase 4) | Large engineering cost, no bearing on any of the four claims |
