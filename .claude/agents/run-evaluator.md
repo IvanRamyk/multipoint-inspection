@@ -51,3 +51,18 @@ instance_ready_to_destroy=<instance_id>
 
 If the aggregate gate failed, state the failure reasons the tool listed, verbatim and
 without softening them.
+
+## Local mode (artifacts already on disk)
+
+For a local run there is nothing to fetch and no instance to destroy. Grade in place:
+
+1. Skip steps 2 and 5 entirely. The artifacts are in `results/...`; there is no `host`/`port`.
+2. For a PPO or shared-harness run, the eval numbers come from the run's own
+   `metrics/eval.csv` plus `eval_episodes/step_<N>.jsonl`, both written by the shared harness
+   (`scripts/ppo_vs_dreamer/eval_common.py`) — the ONE definition of the outcome taxonomy and of
+   `capture_rate`'s denominator. Do not recompute a rate another way.
+3. For an external re-eval of either algorithm's checkpoint, use `scripts/eval.py`; it refuses a
+   normalised PPO checkpoint whose normalizer statistics are missing rather than returning a
+   garbage-scoring policy. Report the refusal as a run-contract violation, never work around it.
+4. Cross-cell aggregation over a sweep is `sweep-aggregator`'s job, not yours: hand it the root
+   and report the path it writes.

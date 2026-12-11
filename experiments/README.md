@@ -82,7 +82,8 @@ Cheapest first. Each level exercises strictly more of the stack.
 | `eval/behaviour_metrics.py` | Turns trajectories into the pursuit-quality numbers. |
 | `tools/run_baselines.py` | Scripted pursuit / random, plus the trivial-and-unwinnable check. |
 | `tools/make_contact_sheet.py` | Tiles episodes into the one PNG the reviewer looks at. |
-| `.claude/agents/` | The roster: planner, runner, monitor, evaluator, reviewer, env-engineer. |
+| `.claude/agents/` | The roster. Campaign loop: planner, runner, monitor, evaluator, reviewer, env-engineer. Analysis (read-only, one verdict line each): `curve-reader` (is this arm judgeable yet), `sweep-aggregator` (many cells into one table), `failure-categorizer` (what KIND of miss), `self-ablation-auditor` (which of your own additions is this standing on), `infra-diagnoser` (dead run: plumbing or science). |
+| `.claude/skills/` | The procedures the orchestrator follows itself: `evidence-tier` (what a number is allowed to mean — L1/L2/L3), `campaign-bootstrap` (precommitting a spec), `local-run-launch` (the run contract when `launch_run.py` cannot be used), `experiment-writeup` (the E-entry format and the retraction protocol). |
 | `.claude/commands/loop-experiments.md` | The wake procedure. One decision per wake. |
 
 ## How a good number gets rejected

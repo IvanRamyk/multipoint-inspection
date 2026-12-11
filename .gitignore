@@ -4,10 +4,11 @@
 /results
 
 # The autonomous-experiment workflow lives in .claude/ and IS version-controlled:
-# agent definitions, the loop command, and project settings. Everything else
+# agent definitions, skills, the loop command, and project settings. Everything else
 # under .claude/ is local session state.
 /.claude/*
 !/.claude/agents/
+!/.claude/skills/
 !/.claude/commands/
 !/.claude/hooks/
 !/.claude/settings.json

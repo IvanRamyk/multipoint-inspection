@@ -49,3 +49,21 @@ verdict=<launched|partial|blocked|killed|refused> runs=<n> spent_snapshot=$<spen
 If `launch_run.py` failed after registering a run, say so explicitly and name the run id —
 that record needs reconciling and possibly an instance needs reaping. Do not paste the
 launcher's full stdout; the run registry and journal already hold it.
+
+## Local mode (no vast.ai, no billing)
+
+`tools/launch_run.py` only launches sheeprl, so local PPO and local sheeprl runs bypass it. In that
+mode you still obey the parts of the contract it would have enforced, and you follow the
+`local-run-launch` skill:
+
+1. **Register the run in `runs.jsonl` before the process starts**, with its `config_hash`
+   (`tools/_state.py::config_hash`) and the exact command line. Retroactive registration cannot
+   prove a config was not edited mid-flight.
+2. **Never re-run a launcher line for a seed whose `metrics/eval.csv` already exists.** One such
+   re-run appended a 0% row to a finished 1.5M run and overwrote `best.zip` with untrained
+   weights, silently. Add the guard to the launcher; do not rely on remembering.
+3. Run `tools/check_run_contract.py <run_dir>` when the run finishes, and report a violation
+   rather than fixing it.
+4. Respect the local concurrency ceiling: ~4–5 processes on the 14-core box, RAM-bound.
+5. There is no guard and no headroom in local mode. Say so in your report so nobody reads a $0
+   wave as a budget event.
