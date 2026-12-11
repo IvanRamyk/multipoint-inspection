@@ -1,0 +1,89 @@
+{
+  "summary": {
+    "arms": {
+      "naive / no pillars": {
+        "episodes": 200,
+        "success": 0.955,
+        "crash_pillar": 0.0,
+        "crash_ground": 0.045,
+        "timeout": 0.0,
+        "catch_steps_mean": 458.4869109947644,
+        "sensing_horizon_median": null,
+        "sensing_horizon_p90": null
+      },
+      "naive / pillars": {
+        "episodes": 200,
+        "success": 0.435,
+        "crash_pillar": 0.535,
+        "crash_ground": 0.03,
+        "timeout": 0.0,
+        "catch_steps_mean": 397.17241379310343,
+        "sensing_horizon_median": null,
+        "sensing_horizon_p90": null
+      },
+      "avoider / pillars": {
+        "episodes": 200,
+        "success": 0.79,
+        "crash_pillar": 0.205,
+        "crash_ground": 0.005,
+        "timeout": 0.0,
+        "catch_steps_mean": 508.95569620253167,
+        "sensing_horizon_median": null,
+        "sensing_horizon_p90": null
+      },
+      "oracle-surface avoider": {
+        "episodes": 200,
+        "success": 0.7,
+        "crash_pillar": 0.285,
+        "crash_ground": 0.015,
+        "timeout": 0.0,
+        "catch_steps_mean": 517.3357142857143,
+        "sensing_horizon_median": null,
+        "sensing_horizon_p90": null
+      },
+      "DEPTH avoider / pillars": {
+        "episodes": 200,
+        "success": 0.84,
+        "crash_pillar": 0.15,
+        "crash_ground": 0.005,
+        "timeout": 0.005,
+        "catch_steps_mean": 533.2083333333334,
+        "sensing_horizon_median": 30.420390516196264,
+        "sensing_horizon_p90": 42.69605549744017
+      }
+    },
+    "depth_success": 0.84,
+    "surface_vs_centre_points": -9.000000000000007,
+    "depth_vs_surface_points": 14.000000000000002,
+    "depth_vs_oracle_points": 4.999999999999993,
+    "depth_beats_naive_points": 40.5,
+    "naive_drop_points": 52.0,
+    "avoid_success": 0.79,
+    "avoid_beats_naive_points": 35.50000000000001,
+    "elapsed_s": 460.891135931015,
+    "config": "configs/target/chase_pillars_l1.yaml",
+    "episodes_per_arm": 200
+  },
+  "gates": [
+    {
+      "name": "naive_drop_points",
+      "passed": true,
+      "detail": "52 (gate >= 10.0)"
+    },
+    {
+      "name": "avoid_success",
+      "passed": true,
+      "detail": "0.79 (gate >= 0.6)"
+    },
+    {
+      "name": "avoid_beats_naive_points",
+      "passed": true,
+      "detail": "35.5 (gate >= 10.0)"
+    },
+    {
+      "name": "depth_beats_naive_points",
+      "passed": true,
+      "detail": "40.5 (gate >= 10.0)"
+    }
+  ]
+}
