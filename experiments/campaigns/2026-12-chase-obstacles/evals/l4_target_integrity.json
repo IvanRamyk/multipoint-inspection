@@ -1,0 +1,38 @@
+{
+  "summary": {
+    "episodes": 100,
+    "steps_per_episode": 900,
+    "pillar_contact_episodes": 0,
+    "ground_contact_episodes": 0,
+    "flown_clearance_min": 2.8089059827978016,
+    "flown_clearance_p1": 2.818929278253596,
+    "flown_clearance_p5": 2.9167553144556284,
+    "flown_clearance_median": 3.36402907735256,
+    "planned_clear_route": 3.0,
+    "waypoints_reached_mean": 0.03,
+    "elapsed_s": 82.67358899116516,
+    "config": "configs/target/chase_pillars_l1.yaml"
+  },
+  "gates": [
+    {
+      "name": "pillar_contact_episodes",
+      "passed": true,
+      "detail": "0 (gate == 0)"
+    },
+    {
+      "name": "ground_contact_episodes",
+      "passed": true,
+      "detail": "0 (gate == 0)"
+    },
+    {
+      "name": "flown_clearance_min",
+      "passed": true,
+      "detail": "2.809 (gate >= 0.5)"
+    },
+    {
+      "name": "flown_clearance_p1",
+      "passed": true,
+      "detail": "2.819 (gate >= 1.0)"
+    }
+  ]
+}

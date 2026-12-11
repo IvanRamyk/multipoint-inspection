@@ -1,0 +1,110 @@
+{
+  "summary": {
+    "seeds": 1000,
+    "violations_total": 0,
+    "violations_by_kind": {
+      "outside_field": 0,
+      "spawn_clearance": 0,
+      "waypoint_clearance": 0,
+      "route_clearance": 0,
+      "pillar_overlap": 0,
+      "not_grounded": 0
+    },
+    "connectivity_failures": 0,
+    "determinism_mismatches": 0,
+    "shortfall_seed_frac": 0.0,
+    "pillars_mean": 20.0,
+    "attempts_mean": 65.083,
+    "lane_encounters_median": 2.0,
+    "lane_encounters_mean": 1.863,
+    "lane_encounters_zero_frac": 0.132,
+    "los_blocked_frac": 0.573,
+    "detour_median": 1.0,
+    "detour_p95": 1.0604594598060535,
+    "detour_max": 1.1242640687119287,
+    "detour_no_bite_frac": 0.742,
+    "path_clearance_p5": 1.0190866978598656,
+    "path_clearance_median": 1.2884672383102176,
+    "corridor_radius_p5": 4.633326013451861,
+    "corridor_radius_median": 7.478910583855779,
+    "corridor_radius_min": 3.7186889293098266,
+    "overfly_frac": 0.0,
+    "overfly_ratio_median": 1.3406603900536158,
+    "overfly_cheaper_frac": 0.0,
+    "occupancy_mean": 0.01525083335332277,
+    "initial_separation_mean": 37.29239736716189,
+    "elapsed_s": 110.2569010257721,
+    "config": "configs/target/chase_pursuit_big_v3.yaml",
+    "generator": {
+      "count": 20,
+      "field_radius": 80.0,
+      "width_range": [
+        2.0,
+        6.0
+      ],
+      "height_range": [
+        14.0,
+        22.0
+      ],
+      "lane_fraction": 0.45,
+      "lane_band": 4.0,
+      "lane_waypoints": 3,
+      "route_fraction": 0.35,
+      "route_band": 9.0,
+      "route_legs": 3,
+      "route_span": 90.0,
+      "clear_spawn": 6.0,
+      "clear_waypoint": 4.0,
+      "clear_route": 3.0,
+      "clear_pillar": 4.0,
+      "max_attempts": 400
+    }
+  },
+  "gates": [
+    {
+      "name": "violations_total",
+      "passed": true,
+      "detail": "0 (gate == 0)"
+    },
+    {
+      "name": "connectivity_failures",
+      "passed": true,
+      "detail": "0 (gate == 0)"
+    },
+    {
+      "name": "determinism_mismatches",
+      "passed": true,
+      "detail": "0 (gate == 0)"
+    },
+    {
+      "name": "shortfall_seed_frac",
+      "passed": true,
+      "detail": "0 (gate <= 0.05)"
+    },
+    {
+      "name": "lane_encounters_median",
+      "passed": true,
+      "detail": "2 (gate >= 1.0)"
+    },
+    {
+      "name": "los_blocked_frac",
+      "passed": true,
+      "detail": "0.573 (gate >= 0.5)"
+    },
+    {
+      "name": "detour_p95",
+      "passed": true,
+      "detail": "1.06 (gate <= 2.5)"
+    },
+    {
+      "name": "corridor_radius_p5",
+      "passed": true,
+      "detail": "4.633 (gate >= 2.0)"
+    },
+    {
+      "name": "overfly_cheaper_frac",
+      "passed": true,
+      "detail": "0 (gate <= 0.2)"
+    }
+  ]
+}

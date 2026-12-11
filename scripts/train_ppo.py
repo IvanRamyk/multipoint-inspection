@@ -315,6 +315,43 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     return p.parse_args(argv)
 
 
+def build_env_for_config(config_path: str):
+    """Build the right task for ``config_path``, obstacle-aware.
+
+    ``scripts/ppo_vs_dreamer/eval_common.build_chase_env`` is the single shared
+    definition of "the one raw env both algorithms train and evaluate on", and
+    it is deliberately not edited here: that package is the measurement layer
+    both sides of the E6 comparison are graded against. Instead this dispatches
+    in front of it, and for every configuration that existed before the obstacle
+    campaign it calls straight through, so PPO's open-air behaviour is
+    bit-identical to what it was.
+
+    Detection is by content, not filename: a config carrying obstacle keys is an
+    ``ObstacleEnvConfig``, because ``EnvConfig(**data)`` would raise ``TypeError``
+    on them anyway.
+
+    Args:
+        config_path: path to an env config YAML.
+
+    Returns:
+        ``DroneObstacleChaseEnv`` for a pillar-field config, otherwise whatever
+        ``build_chase_env`` returns.
+    """
+    import yaml
+
+    with open(config_path, "r") as f:
+        data = yaml.safe_load(f) or {}
+    if not any(k.startswith("pillar_") or k in ("yaw_mode", "flight_ceiling",
+                                                "target_velocity_cap_mode")
+               for k in data):
+        return build_chase_env(config_path)
+
+    from envs.obstacles.config import ObstacleEnvConfig
+    from envs.tasks.drone_obstacle_chase_env import DroneObstacleChaseEnv
+
+    return DroneObstacleChaseEnv(config=ObstacleEnvConfig.from_yaml(config_path))
+
+
 def make_train_vecenv(config_path: str, seed: int, num_envs: int, vecenv: str,
                        action_repeat: int = 1, closing_speed_coef: float = 0.0,
                        proximity_coef: float = 0.0, proximity_scale: float = 3.0,
@@ -324,7 +361,7 @@ def make_train_vecenv(config_path: str, seed: int, num_envs: int, vecenv: str,
 
     def _make(rank: int):
         def _init():
-            env = build_chase_env(config_path)
+            env = build_env_for_config(config_path)
             if closing_speed_coef != 0.0:
                 env = ClosingSpeedRewardWrapper(env, closing_speed_coef)
             if proximity_coef != 0.0:
@@ -365,7 +402,7 @@ class ArtifactCallback:
         # Eval env: SAME control rate as training (action repeat applies), but the
         # TRUE task reward -- the closing-speed shaping is training-only, so
         # eval.csv keeps measuring the real task.
-        eval_env = build_chase_env(args.eval_config_path or args.config_path)
+        eval_env = build_env_for_config(args.eval_config_path or args.config_path)
         if self.step_scale > 1:
             eval_env = ActionRepeatWrapper(eval_env, self.step_scale)
         self._eval_env = eval_env

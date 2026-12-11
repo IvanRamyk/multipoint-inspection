@@ -1,0 +1,91 @@
+# Chase through a pillar field — rung L1 of the 2026-12-chase-obstacles campaign.
+#
+# Physics, speeds, reward and episode length are chase_pursuit_big_v3 VERBATIM,
+# so any difference in outcome is attributable to the field and the camera
+# change rather than to a retuned task. What differs, and why:
+#
+#  1. observe_depth: true — the pillars are not in the state vector, by design.
+#     The question is whether the world model can avoid a hazard it has to
+#     perceive. This restores the CNN encoder and image reconstruction, so
+#     exp=drone_chase_fast_S does NOT apply to this rung.
+#  2. yaw_mode: velocity — mandatory, not cosmetic. With the stock backend the
+#     yaw rate is pinned to zero and the body-mounted camera stares at a fixed
+#     world heading: measured |yaw - course| = 90.0 deg flying due +Y, with
+#     0.00 deg of yaw drift all episode. Depth cannot support avoidance until
+#     the nose follows the flight path.
+#  3. pillar_* — the field. These exact values passed all 9 precommitted gates
+#     of scripts/check_obstacles.py (1000 seeds): every hard invariant clean,
+#     sight-line to the target blocked on ~59% of episodes, widest corridor p5
+#     ~4.6 m against a 0.45 m airframe, and climbing over the field never
+#     cheaper than going around it.
+#  4. flight_ceiling stays OFF. It is the mirror of pursuer_ground_penalty and
+#     is only needed once overfly_cheaper_frac rises; at this density it is
+#     measured at 0.0%, so switching it on would add an unjustified constraint.
+#     Raise pillar_count and the audit will say when the ceiling is required.
+
+flight_dome_size: 500.0
+target_reach_distance: 1.2
+target_altitude_min: 3.0
+target_altitude_max: 8.0
+
+drone_model: primitive_drone
+observe_depth: true
+
+chase_num_waypoints: 8
+chase_min_separation: 3.0
+chase_ordering: 2opt
+chase_spawn_radius: 55.0
+chase_target_speed_cap: 0.40
+chase_target_gain: 0.5
+chase_waypoint_reach: 1.5
+
+wind_enabled: false
+num_obstacles: 0                 # legacy floating-cube generator stays off
+max_episode_steps: 2500
+agent_hz: 30
+image_width: 64
+image_height: 64
+
+reward_shaping: 1.0
+distance_penalty: 0.01
+collision_penalty: -1000.0
+target_catch_reward: 150.0
+catch_time_bonus: 150.0
+
+pursuer_ground_margin: 2.0
+pursuer_ground_penalty: 8.0
+
+# -- Pillar field (audited: 9/9 gates, 1000 seeds) --------------------------
+pillar_count: 20
+pillar_field_radius: 80.0
+pillar_width_range: [2.0, 6.0]
+pillar_height_range: [14.0, 22.0]   # floor above target_altitude_max: no free overflight
+pillar_lane_fraction: 0.45
+pillar_lane_band: 4.0
+pillar_route_fraction: 0.35
+pillar_route_band: 9.0
+pillar_route_span: 90.0
+pillar_clear_spawn: 6.0
+pillar_clear_waypoint: 4.0
+pillar_clear_route: 3.0
+pillar_clear_pillar: 4.0
+
+# -- Target controller ------------------------------------------------------
+# MANDATORY for this task, and a deliberate difference from chase_pursuit_big_v3.
+# The parent clips the target's velocity command per AXIS, which drives its
+# magnitude to cap*sqrt(3) and bends its heading off the waypoint: measured
+# 2.78 m/s mean (3.43 peak) against the documented 2.00, deviating from the
+# planned leg by a median 3.2 m and up to 12.9 m. The pillar field's route
+# clearance is defined against that planned leg, so under "axis" the invariant
+# protects a path the target never flies — and the target clips pillars.
+# This is a confound against E5 and has its own control arm in spec.md.
+target_velocity_cap_mode: magnitude
+
+# -- Camera pointing --------------------------------------------------------
+yaw_mode: velocity
+yaw_rate_gain: 2.0
+yaw_rate_max: 2.0
+
+# -- Altitude ceiling (off; see note 4) -------------------------------------
+flight_ceiling: 0.0
+ceiling_penalty: 0.0

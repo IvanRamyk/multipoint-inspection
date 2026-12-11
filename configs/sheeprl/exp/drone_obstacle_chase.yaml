@@ -1,0 +1,98 @@
+# @package _global_
+
+# Pillar-field chase (campaign 2026-12-chase-obstacles).
+#
+# Differences from exp=drone_chase, and why:
+#  1. override /env: drone_obstacle_chase — the new task, not the solved one.
+#  2. algo dreamer_v3_S, not XS. E5 found S the sweet spot for the chase and it
+#     beat XS there. This rung is strictly harder AND restores the camera, so
+#     the world model has more to represent, not less. This is a precommitted
+#     choice to be confirmed in the GPU rehearsal, not a measured one.
+#  3. The camera is BACK: cnn_keys depth, so the CNN encoder and the image
+#     reconstruction loss return. exp=drone_chase_fast_S, the state-only recipe
+#     behind E5's throughput, does NOT apply here — expect checkpoints around
+#     105 MB instead of ~50 MB and substantially lower sps_train.
+
+defaults:
+  - dreamer_v3
+  - override /algo: dreamer_v3_S
+  - override /env: drone_obstacle_chase
+  - override /model_manager: dreamer_v3
+  - _self_
+
+seed: 42
+
+# total_steps is a SAFETY CEILING only; runs normally early-stop
+# (scripts/train_dreamer.py --stop-metric / --stop-threshold).
+algo:
+  replay_ratio: 1
+  total_steps: 2000000
+  learning_starts: 1000
+  per_rank_batch_size: 16
+  per_rank_sequence_length: 32
+  cnn_keys:
+    encoder: [depth]
+    decoder: [depth]
+  mlp_keys:
+    encoder: [state]
+    decoder: [state]
+
+fabric:
+  accelerator: cpu
+  precision: 32
+
+checkpoint:
+  every: 10000
+
+buffer:
+  size: 100000
+  checkpoint: false
+
+distribution:
+  type: "auto"
+
+# Logging
+
+metric:
+  log_every: 500
+  aggregator:
+    metrics:
+      Loss/world_model_loss:
+        _target_: torchmetrics.MeanMetric
+        sync_on_compute: ${metric.sync_on_compute}
+      Loss/value_loss:
+        _target_: torchmetrics.MeanMetric
+        sync_on_compute: ${metric.sync_on_compute}
+      Loss/policy_loss:
+        _target_: torchmetrics.MeanMetric
+        sync_on_compute: ${metric.sync_on_compute}
+      Loss/observation_loss:
+        _target_: torchmetrics.MeanMetric
+        sync_on_compute: ${metric.sync_on_compute}
+      Loss/reward_loss:
+        _target_: torchmetrics.MeanMetric
+        sync_on_compute: ${metric.sync_on_compute}
+      Loss/state_loss:
+        _target_: torchmetrics.MeanMetric
+        sync_on_compute: ${metric.sync_on_compute}
+      Loss/continue_loss:
+        _target_: torchmetrics.MeanMetric
+        sync_on_compute: ${metric.sync_on_compute}
+      State/kl:
+        _target_: torchmetrics.MeanMetric
+        sync_on_compute: ${metric.sync_on_compute}
+      State/post_entropy:
+        _target_: torchmetrics.MeanMetric
+        sync_on_compute: ${metric.sync_on_compute}
+      State/prior_entropy:
+        _target_: torchmetrics.MeanMetric
+        sync_on_compute: ${metric.sync_on_compute}
+      Grads/world_model:
+        _target_: torchmetrics.MeanMetric
+        sync_on_compute: ${metric.sync_on_compute}
+      Grads/actor:
+        _target_: torchmetrics.MeanMetric
+        sync_on_compute: ${metric.sync_on_compute}
+      Grads/critic:
+        _target_: torchmetrics.MeanMetric
+        sync_on_compute: ${metric.sync_on_compute}

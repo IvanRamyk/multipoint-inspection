@@ -1,0 +1,53 @@
+{
+  "summary": {
+    "arms": {
+      "naive / no pillars": {
+        "episodes": 200,
+        "success": 0.95,
+        "crash_pillar": 0.0,
+        "crash_ground": 0.05,
+        "timeout": 0.0,
+        "catch_steps_mean": 443.4315789473684
+      },
+      "naive / pillars": {
+        "episodes": 200,
+        "success": 0.41,
+        "crash_pillar": 0.56,
+        "crash_ground": 0.03,
+        "timeout": 0.0,
+        "catch_steps_mean": 403.109756097561
+      },
+      "avoider / pillars": {
+        "episodes": 200,
+        "success": 0.735,
+        "crash_pillar": 0.245,
+        "crash_ground": 0.02,
+        "timeout": 0.0,
+        "catch_steps_mean": 509.7959183673469
+      }
+    },
+    "naive_drop_points": 54.0,
+    "avoid_success": 0.735,
+    "avoid_beats_naive_points": 32.5,
+    "elapsed_s": 277.96686482429504,
+    "config": "configs/target/chase_pillars_l1.yaml",
+    "episodes_per_arm": 200
+  },
+  "gates": [
+    {
+      "name": "naive_drop_points",
+      "passed": true,
+      "detail": "54 (gate >= 10.0)"
+    },
+    {
+      "name": "avoid_success",
+      "passed": true,
+      "detail": "0.735 (gate >= 0.6)"
+    },
+    {
+      "name": "avoid_beats_naive_points",
+      "passed": true,
+      "detail": "32.5 (gate >= 10.0)"
+    }
+  ]
+}
