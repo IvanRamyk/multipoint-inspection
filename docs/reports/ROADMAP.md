@@ -14,7 +14,7 @@ sheeprl; PPO via SB3. Four candidate advantages for the world model were tested:
 | Claim | Status | Evidence |
 |---|---|---|
 | Final success | **tie** | PPO 97.6% ±4.8% (5 seeds) vs Dreamer 99.3%; inside the ±3–4% eval noise floor (E11) |
-| **1. Needs no reward engineering** | ✅ **holds decisively** | Unmodified reward: PPO **1.7%** @2M steps (0/5/0 over seeds) vs Dreamer **99.3%** @330k. Full machinery, one variable, 6× the budget (E13) |
+| **1. Needs no reward engineering** | ✅ **holds decisively, now with an axis and an off-policy control** | Unmodified reward: PPO **1.7%** @2M steps (0/5/0 over seeds) vs Dreamer **99.3%** @330k. Full machinery, one variable, 6× the budget (E13). The ladder between the endpoints prices the requirement: PPO needs **≥~30%** of the two hand-written terms to stay viable — 75.7% ±13% @f0.3, 24.7% ±17% @f0.1, 7.3% ±10% @f0.03, 3 seeds each — Dreamer needs **0%** (E15). And it is not an on-policy artefact: **SAC** on the same reward gets **8.3% ±2%** (3 seeds), better than PPO, still 90% timeouts at 8.1 m (E18) |
 | 2. Sample efficiency | ✅ samples / ❌ **hours** | @326k: Dreamer 91%, PPO 1.6% (14 seeds). But PPO hits ≥90% in **0.94 h** (laptop CPU) vs **27.4 h** (dedicated GPU) → **29× faster in wall-clock**. Break-even 76 ms/env-step; this sim is 2.4 ms, a real 30 Hz drone 33 ms (E14) |
 | 3. Deployment footprint | ❌ reversed | Dreamer flies 4.48M params @1.44 ms/step; PPO 70.7k @0.18 ms → **63× smaller** (E9b) |
 | 4. Observation robustness | ❌ **null as a *world-model* claim** | Dreamer does beat a memoryless PPO (σ=10: 16.5% vs 4.0%, a full 10-point curve, σ₅₀ 7.2 m vs 5.9 m). But it loses to **PPO + LSTM on the identical budget — 84.5% at σ=10, retaining 96% of its own clean score where Dreamer retains 17%** — and to a one-scalar EMA on a scripted controller (79%). Evasive: null. 100 ms latency: null. So noise tolerance tracks **having a temporal state**, which costs ~10 lines of wrapper; the world model is the most expensive way to buy one (E12, E12c, E12e, E12f, **E12d**) |
@@ -79,7 +79,8 @@ hypothesis with a test attached.
 | E14 three-axis sample efficiency + break-even | done |
 | **Figures 1–3** (`scripts/analysis/meeting_figures.py`) | **done** — reward specification, robustness + EMA law, equal parameter count |
 | E12d memory controls: PPO+frame-stack(4), PPO+LSTM, 2 seeds each | **trained** (1.5M, 4 runs); noise evals 9/12 cells in |
-| E15 reward-sparsity ladder, PPO side (shaping ×0.3/0.1/0.03) | **stage 1 done** (n=1): 69% / 16% / 2% — knee between ×0.3 and ×0.1. Stage 2 (seeds 2–3) ETA ~8 h |
+| E15 reward-sparsity ladder, PPO side (shaping ×0.3/0.1/0.03) | **done, n=3 per level** (11 Dec): **75.7% ±13% / 24.7% ±17% / 7.3% ±10%**, knee between ×0.3 and ×0.1 as stage 1 indicated. Written up as E15. Upper two cells had not converged at 2M → lower bounds |
+| **E18 SAC, off-policy control on the unmodified reward** | **done, 3 seeds @1M** (ran 20 Nov, written up 11 Dec): **8.3% ±2%**. Lifts E6's *on-policy* scope limit. The `tuned` arm is contaminated by `action_repeat=4` and needs ~3 CPU-h to redo |
 | E16 PPO on the unmodified reward **at DreamerV3's 9.83M params** | **done** — **0.0%** @2M. Inside the precommitted 0–10% band, so no extra seeds |
 | **3 DreamerV3 replication seeds** | ❌ **will not land before the meeting** — see the weakness note in §1. Both 26 Nov launches died at startup (fp16 + grad-clip); fix verified, blocked on ~$8 of credit |
 
@@ -98,14 +99,18 @@ Three candidates, in the order I would spend GPU on them:
 
 ### 3.1 Turn E13 from a point into a curve — the reward-sparsity ladder (highest value per GPU-hour)
 
-E13 is currently binary: full shaping → PPO 97.6%, no shaping → PPO 1.7%. The interesting object is
-the **curve between them**: sweep the two shaping coefficients (closing-speed, proximity) over ~4
-levels and measure where each method falls off. That converts the one surviving claim into a
-quantitative statement — *"DreamerV3 tolerates N× sparser reward than PPO at equal final
-performance"* — which is a far stronger thing to defend than a single pair of numbers.
+**The PPO half is done — see E15.** 3 seeds at each of f=0.3 / 0.1 / 0.03, 2M steps, giving
+**75.7% ±13% / 24.7% ±17% / 7.3% ±10%** against the known endpoints (97.6% at f=1, 1.7% at f=0).
+The knee is between f=0.3 and f=0.1, so the quantitative form of the claim is *"PPO needs at least
+~30% of the hand-written shaping to stay viable; DreamerV3 needs none"*.
 
-Cost: PPO side is **free** (CPU, ~1 h/seed, already automated); Dreamer side is 4 levels × 3 seeds
-on one GPU. This is the cheapest route to a headline with an axis on it.
+**What remains is DreamerV3's half, and without it this is a falloff curve rather than a
+dose–response.** Dreamer is a single point at f=0. The untested possibility — unlikely but not
+excluded — is that the shaping terms *hurt* DreamerV3, which would make the f=1 comparison a
+Dreamer handicap rather than a tie, and would change how the ladder reads. Cost: 4 levels × 3 seeds
+on one GPU. Two cheaper things would also help: the f=0.3 and f=0.1 cells were **still climbing at
+2M** (so their numbers are lower bounds and the knee may sit sparser than reported), and the knee's
+seed spread is 30 points at f=0.1, which a 5-seed fill would settle.
 
 ### 3.2 Partial observability — the only regime left where the world model *can* win
 
@@ -168,7 +173,7 @@ the three, highest risk, needs the most GPU.
 | Observation-noise robustness as a **world-model claim** | Dropped outright, 27 Nov, by its own control. E12d gives PPO an LSTM on the identical budget and it reaches **84.5% at σ=10 vs DreamerV3's 16.5%** — so whatever noise tolerance exists belongs to *recurrence*, which PPO can have for one flag. What survives is worth keeping and is now a different result: (a) **noise tolerance tracks temporal state** across six arms spanning scripted, filtered, feedforward, frame-stacked, recurrent and model-based; (b) a **methods lesson** — one retraction (a VecNormalize artifact that favoured my own hypothesis), one mechanism published and then demoted by its own control (E12e). It can only become a *world-model* claim under §3.2, where the filterable channel no longer exists |
 | More capacity matching | Settled and null — 15–70× wider PPO nets are neutral-to-harmful (E9), and the 141k net wins |
 | Further PPO tuning | At 97.6% ±4.8% vs 99.3% there is no headroom left to find; additional tuning cannot change any verdict |
-| Additional algorithms (SAC, TD3, …) | Breadth without a new claim. The question is "what does a world model buy", and one strong model-free baseline at parity answers it |
+| ~~Additional algorithms (SAC, TD3, …)~~ **SAC was run after all** | The "breadth without a new claim" reasoning was wrong on one count: E6 had written its own scope limit as *on-policy* model-free, so SAC was not breadth, it was the missing **control** on the campaign's only surviving claim. Run 20 Nov, written up as **E18**: 8.3% ±2% on the unmodified reward, and claim 1 now reads *model-free* rather than *on-policy model-free*. TD3 and the rest remain dropped for the original reason |
 | AirSim / photorealistic validation (phase 4) | Large engineering cost, no bearing on any of the four claims |
 | `--target-kl`, remaining PPO hyperparameters | Same reason as "further PPO tuning" |
 
